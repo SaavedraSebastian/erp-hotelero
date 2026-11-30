@@ -32,8 +32,17 @@ async function processSite(idSede: string): Promise<number> {
        FROM g2_housekeeping.programacion_preventiva pp
        JOIN g2_housekeeping.plan_mantenimiento pm ON pm.id_plan = pp.id_plan AND pm.estado = 'A'
        JOIN g2_housekeeping.activo a ON a.id_activo = pp.id_activo
-       WHERE (pp.fecha_proxima_ejecucion IS NOT NULL AND pp.fecha_proxima_ejecucion <= CURRENT_DATE)
-          OR (pp.horas_proxima_ejecucion IS NOT NULL AND a.horas_uso_acumuladas >= pp.horas_proxima_ejecucion)
+       WHERE (
+              (pp.fecha_proxima_ejecucion IS NOT NULL AND pp.fecha_proxima_ejecucion <= CURRENT_DATE)
+           OR (pp.horas_proxima_ejecucion IS NOT NULL AND a.horas_uso_acumuladas >= pp.horas_proxima_ejecucion)
+       )
+         AND NOT EXISTS (
+           SELECT 1
+           FROM g2_housekeeping.orden_trabajo ot_abierta
+           WHERE ot_abierta.id_activo = pp.id_activo
+             AND ot_abierta.tipo_ot = 'Preventiva'
+             AND ot_abierta.estado NOT IN ('Cerrada', 'Anulada')
+         )
        ORDER BY pp.fecha_proxima_ejecucion ASC NULLS LAST, pp.horas_proxima_ejecucion ASC NULLS LAST
        FOR UPDATE OF pp SKIP LOCKED LIMIT 50`
     );
@@ -55,10 +64,13 @@ async function processSite(idSede: string): Promise<number> {
       const ot = await client.query<{ numero_ot: string }>(
         `INSERT INTO g2_housekeeping.orden_trabajo
            (id_activo, id_centro_costo, tipo_ot, descripcion_tarea, prioridad, estado)
-         VALUES ($1::bigint, $2, 'Preventiva', $3, $4, 'Pendiente') RETURNING numero_ot::text`,
+         VALUES ($1::bigint, $2, 'Preventiva', $3, $4, 'Pendiente')
+         ON CONFLICT DO NOTHING
+         RETURNING numero_ot::text`,
         [item.id_activo, idCentroCosto, `${item.tarea} · Generada automáticamente por ${reason}`.slice(0, 300), overdueDays >= 7 ? 'Alta' : 'Media']
       );
-      const numeroOt = ot.rows[0].numero_ot;
+      const numeroOt = ot.rows[0]?.numero_ot;
+      if (!numeroOt) continue;
       await client.query(
         `INSERT INTO g2_housekeeping.ot_preventiva (numero_ot, id_plan, id_alerta, fecha_programada)
          VALUES ($1::bigint, $2::bigint, NULL, COALESCE($3::date, CURRENT_DATE))`,

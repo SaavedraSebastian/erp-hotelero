@@ -11,7 +11,7 @@ async function processPendingIntegrations() {
     const pool = getDatabasePool();
     const candidates = await pool.query<{ id_sede: string; id_usuario: number }>(
       `SELECT pending.id_sede,
-              (SELECT MIN(u.id_usuario)::int FROM g4_finanzas.usuario u WHERE u.activo = TRUE) AS id_usuario
+              (SELECT MIN(u.id_usuario)::int FROM g4_finanzas.usuario u WHERE u.estado = TRUE) AS id_usuario
        FROM (
          SELECT DISTINCT id_sede
          FROM g3_servicios.envio_externo
@@ -20,7 +20,7 @@ async function processPendingIntegrations() {
            AND resuelto_manualmente = FALSE
            AND (fecha_proximo_intento IS NULL OR fecha_proximo_intento <= CURRENT_TIMESTAMP)
        ) pending
-       WHERE EXISTS (SELECT 1 FROM g4_finanzas.usuario u WHERE u.activo = TRUE)`
+       WHERE EXISTS (SELECT 1 FROM g4_finanzas.usuario u WHERE u.estado = TRUE)`
     );
     for (const candidate of candidates.rows) {
       const ctx: AuthContext = {
