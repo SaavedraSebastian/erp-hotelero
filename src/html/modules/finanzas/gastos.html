@@ -17,6 +17,7 @@
             <th>Proveedor y Descripción</th>
             <th class="text-right">Importe</th>
             <th>Estado</th>
+            <th class="text-right">Acciones</th>
           </tr>
         </thead>
         <tbody data-ref="tbody"></tbody>
@@ -41,5 +42,12 @@
     </td>
     <td class="text-right font-mono font-bold text-navy" data-ref="amount"></td>
     <td data-ref="status"></td>
+    <td class="text-right">
+      <div class="row-wrap justify-end hidden" data-ref="actions">
+        <button type="button" class="btn btn-outline btn-xs" data-ref="approve-btn">Aprobar</button>
+        <button type="button" class="btn btn-danger btn-xs" data-ref="reject-btn">Rechazar</button>
+      </div>
+      <div class="text-11 text-slate-500" data-ref="decision-detail"></div>
+    </td>
   </tr>
 </template>

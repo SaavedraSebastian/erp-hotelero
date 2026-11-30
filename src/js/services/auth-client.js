@@ -143,6 +143,7 @@ function mapV1SessionToErpSession(v1Session, emailFallback = '') {
       roleLabel: roles.join(' · ') || 'Usuario ERP',
       department: v1Session.usuario.departamento,
       turno: v1Session.usuario.turno,
+      erpPermisos: v1Session.permisos || [],
       sites: Array.isArray(v1Session.sedes) ? v1Session.sedes : [],
       activeSiteId: v1Session.sedeActiva || '',
     },

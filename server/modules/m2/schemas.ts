@@ -59,6 +59,14 @@ export const createIncidentBodySchema = z
     descripcion: z.string().trim().min(5).max(300),
     criticidad: z.enum(['Baja', 'Media', 'Alta']),
     origen: z.enum(['Personal', 'Huésped', 'Supervisor']).default('Personal'),
+    evidencia: z
+      .object({
+        nombreArchivo: z.string().trim().min(1).max(140),
+        tipoMime: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+        contenidoBase64: z.string().min(4).max(820_000).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+      })
+      .optional()
+      .nullable(),
   })
   .refine((d) => Boolean(d.id_habitacion || d.id_activo), {
     message: 'Debe asociar la incidencia a una habitación o a un activo.',

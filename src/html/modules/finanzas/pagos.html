@@ -48,6 +48,31 @@
   </div>
 </div>
 
+<div class="card mt-4">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">Historial de Cobros</h2>
+      <p class="card-subtitle mt-1">Incluye abonos a folios y pagos directos recibidos desde POS, restaurante y servicios.</p>
+    </div>
+  </div>
+  <div class="table-scroll">
+    <table class="erp-table">
+      <thead>
+        <tr>
+          <th>Fecha / Operación</th>
+          <th>Origen</th>
+          <th>Cliente / Habitación</th>
+          <th>Medio</th>
+          <th class="text-right">Importe</th>
+          <th>Estado</th>
+          <th class="text-right">Acción</th>
+        </tr>
+      </thead>
+      <tbody data-ref="payments-tbody"></tbody>
+    </table>
+  </div>
+</div>
+
 <template data-tpl="pagos-todos-liquidados">
   <div class="p-4 text-xs text-slate-500">Todos los folios se encuentran liquidados.</div>
 </template>
@@ -60,4 +85,29 @@
     </div>
     <div class="font-mono font-bold text-warning" data-ref="balance"></div>
   </div>
+</template>
+
+<template data-tpl="fila-cobro">
+  <tr>
+    <td>
+      <div class="font-medium text-navy" data-ref="date"></div>
+      <div class="text-11 font-mono text-slate-500" data-ref="code"></div>
+    </td>
+    <td>
+      <div class="font-semibold text-navy" data-ref="source"></div>
+      <div class="text-11 text-slate-500" data-ref="concept"></div>
+    </td>
+    <td>
+      <div class="font-medium text-navy" data-ref="guest"></div>
+      <div class="text-11 text-slate-500" data-ref="room"></div>
+    </td>
+    <td data-ref="method"></td>
+    <td class="text-right font-mono font-bold text-navy" data-ref="amount"></td>
+    <td data-ref="status"></td>
+    <td class="text-right">
+      <button type="button" class="btn btn-outline btn-xs hidden" data-ref="invoice-btn">Emitir comprobante</button>
+      <button type="button" class="btn btn-outline btn-xs hidden" data-ref="annul-btn">Anular cobro</button>
+      <span class="text-11 text-success hidden" data-ref="invoice-issued">Emitido</span>
+    </td>
+  </tr>
 </template>

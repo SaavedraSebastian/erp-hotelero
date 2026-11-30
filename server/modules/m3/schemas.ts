@@ -15,12 +15,45 @@ export const updatePrecioItemBodySchema = z.object({
   motivo: motivoSchema,
 });
 
+const directPaymentFields = {
+  medio_pago_directo: z.enum(['EFECTIVO', 'TARJETA', 'TRANSFERENCIA', 'BILLETERA_DIGITAL']).optional().nullable(),
+  id_turno_caja_externo: varcharIdSchema.optional().nullable(),
+  referencia_pago: z.string().trim().max(100).optional().nullable(),
+  monto_recibido: moneyStringSchema.optional().nullable(),
+};
+
+function validateDirectPayment(
+  data: {
+    forma_cobro: string;
+    medio_pago_directo?: string | null;
+    id_turno_caja_externo?: string | null;
+    referencia_pago?: string | null;
+    monto_recibido?: string | null;
+  },
+  ctx: z.RefinementCtx
+) {
+  if (data.forma_cobro !== 'pago directo') return;
+  if (!data.medio_pago_directo) {
+    ctx.addIssue({ code: 'custom', path: ['medio_pago_directo'], message: 'Selecciona el medio de pago.' });
+  }
+  if (!data.id_turno_caja_externo) {
+    ctx.addIssue({ code: 'custom', path: ['id_turno_caja_externo'], message: 'El pago directo requiere un turno de caja abierto.' });
+  }
+  if (!data.monto_recibido) {
+    ctx.addIssue({ code: 'custom', path: ['monto_recibido'], message: 'Indica el importe recibido.' });
+  }
+  if (data.medio_pago_directo && data.medio_pago_directo !== 'EFECTIVO' && !data.referencia_pago) {
+    ctx.addIssue({ code: 'custom', path: ['referencia_pago'], message: 'Indica la referencia de la operación.' });
+  }
+}
+
 export const createComandaBodySchema = z
   .object({
     id_punto_venta: varcharIdSchema,
     modalidad: z.enum(['mesa', 'habitación']),
     id_mesa: varcharIdSchema.optional().nullable(),
     id_estadia_externa: varcharIdSchema.optional().nullable(),
+    forma_cobro_programada: z.enum(['pago directo', 'cargo a la habitación', 'incluido en paquete']),
     items: z
       .array(
         z.object({
@@ -56,7 +89,8 @@ export const entregarComandaBodySchema = z.object({
   forma_cobro: z.enum(['pago directo', 'cargo a la habitación', 'incluido en paquete']),
   id_cuenta_cobro_externa: varcharIdSchema.optional().nullable(),
   id_paquete_externo: varcharIdSchema.optional().nullable(),
-});
+  ...directPaymentFields,
+}).superRefine(validateDirectPayment);
 
 export const motivoBodySchema = z.object({
   motivo: motivoSchema,
@@ -68,6 +102,7 @@ const consumoBodyBaseSchema = z.object({
     id_estadia_externa: varcharIdSchema.optional().nullable(),
     id_cuenta_cobro_externa: varcharIdSchema.optional().nullable(),
     id_paquete_externo: varcharIdSchema.optional().nullable(),
+    ...directPaymentFields,
     items: z
       .array(
         z.object({
@@ -94,7 +129,8 @@ export const createConsumoBodySchema = consumoBodyBaseSchema
       message: 'Incluido en paquete exige id_estadia_externa e id_paquete_externo.',
       path: ['id_paquete_externo'],
     }
-  );
+  )
+  .superRefine(validateDirectPayment);
 
 export const updateConsumoBodySchema = consumoBodyBaseSchema
   .omit({
@@ -114,7 +150,8 @@ export const updateConsumoBodySchema = consumoBodyBaseSchema
       message: 'Incluido en paquete exige id_paquete_externo.',
       path: ['id_paquete_externo'],
     }
-  );
+  )
+  .superRefine(validateDirectPayment);
 
 export const createSolicitudServicioBodySchema = z.object({
   id_estadia_externa: varcharIdSchema,
@@ -133,7 +170,8 @@ export const completarSolicitudServicioBodySchema = z.object({
   forma_cobro: z.enum(['pago directo', 'cargo a la habitación', 'incluido en paquete']),
   id_cuenta_cobro_externa: varcharIdSchema.optional().nullable(),
   id_paquete_externo: varcharIdSchema.optional().nullable(),
-});
+  ...directPaymentFields,
+}).superRefine(validateDirectPayment);
 
 export const createMovimientoInventarioBodySchema = z.object({
   id_articulo: varcharIdSchema,
@@ -147,6 +185,17 @@ export const createMovimientoInventarioBodySchema = z.object({
   modulo_origen: z.enum(['Almacén', 'Compras', 'Housekeeping y Mantenimiento']).default('Almacén'),
   costo_unitario: moneyStringSchema.optional().nullable(),
   fecha_vencimiento: dateOnlySchema.optional().nullable(), // entrada con lote nuevo
+});
+
+export const transferirInventarioBodySchema = z.object({
+  id_articulo: varcharIdSchema,
+  id_almacen_origen: varcharIdSchema,
+  id_almacen_destino: varcharIdSchema,
+  cantidad: z.coerce.number().positive(),
+  motivo: motivoSchema,
+}).refine((data) => data.id_almacen_origen !== data.id_almacen_destino, {
+  message: 'Los almacenes de origen y destino deben ser diferentes.',
+  path: ['id_almacen_destino'],
 });
 
 export const createOrdenCompraBodySchema = z.object({
@@ -171,7 +220,24 @@ export const decisionOrdenCompraBodySchema = z.object({
 });
 
 export const enviarOrdenCompraBodySchema = z.object({
-  medio_envio: z.string().trim().min(2).max(40),
+  medio_envio: z.enum(['correo electrónico', 'portal de proveedor']),
+});
+
+export const reintentarIntegracionBodySchema = z.object({
+  motivo: motivoSchema.max(500),
+});
+
+export const resolverIntegracionBodySchema = z.object({
+  resolucion: motivoSchema.max(500),
+});
+
+export const exportarReporteBodySchema = z.object({
+  formato: z.enum(['CSV', 'PDF']),
+  fecha_desde: dateOnlySchema,
+  fecha_hasta: dateOnlySchema,
+}).refine((data) => data.fecha_hasta >= data.fecha_desde, {
+  message: 'La fecha final no puede ser anterior a la fecha inicial.',
+  path: ['fecha_hasta'],
 });
 
 export const recibirOrdenCompraBodySchema = z.object({

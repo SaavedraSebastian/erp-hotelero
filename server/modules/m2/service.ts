@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { withReadOnlyClient, withTransaction } from '../../shared/database/transaction.ts';
 import { DomainRuleError, NotFoundError } from '../../shared/errors/app-error.ts';
 import { buildPaginatedResponse } from '../../shared/pagination/index.ts';
@@ -293,6 +294,11 @@ export async function createIncidenciaService(
     descripcion: string;
     criticidad: string;
     origen: string;
+    evidencia?: {
+      nombreArchivo: string;
+      tipoMime: 'image/jpeg' | 'image/png' | 'image/webp';
+      contenidoBase64: string;
+    } | null;
   }
 ) {
   return withTransaction(ctx, async (client) => {
@@ -313,8 +319,51 @@ export async function createIncidenciaService(
         input.origen,
       ]
     );
-    return res.rows[0];
+    const incident = res.rows[0];
+    if (input.evidencia) {
+      const content = Buffer.from(input.evidencia.contenidoBase64, 'base64');
+      if (content.length === 0 || content.length > 614_400) {
+        throw new DomainRuleError('La evidencia debe ser una imagen de hasta 600 KB.');
+      }
+      const signatures = {
+        'image/jpeg': content.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])),
+        'image/png': content.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+        'image/webp': content.subarray(0, 4).toString('ascii') === 'RIFF' && content.subarray(8, 12).toString('ascii') === 'WEBP',
+      } as const;
+      if (!signatures[input.evidencia.tipoMime]) {
+        throw new DomainRuleError('El contenido de la evidencia no coincide con el formato de imagen indicado.');
+      }
+      const hash = createHash('sha256').update(content).digest('hex');
+      await client.query(
+        `INSERT INTO g2_housekeeping.incidencia_adjunto
+           (numero_incidencia, nombre_archivo, tipo_mime, contenido, tamano_bytes, hash_sha256)
+         VALUES ($1::bigint, $2, $3, $4::bytea, $5, $6)`,
+        [incident.numero_incidencia, input.evidencia.nombreArchivo, input.evidencia.tipoMime, content, content.length, hash]
+      );
+      await client.query(
+        `UPDATE g2_housekeeping.incidencia SET ruta_imagen = $2 WHERE numero_incidencia = $1::bigint`,
+        [incident.numero_incidencia, `/api/v1/m2/incidencias/${incident.numero_incidencia}/evidencia`]
+      );
+    }
+    return { ...incident, tiene_evidencia: Boolean(input.evidencia) };
   });
+}
+
+export async function getIncidenciaEvidenciaService(ctx: AuthContext, numeroIncidencia: string) {
+  return withReadOnlyClient(async (client) => {
+    const result = await client.query<{ nombre_archivo: string; tipo_mime: string; contenido: Buffer }>(
+      `SELECT nombre_archivo, tipo_mime, contenido
+       FROM g2_housekeeping.incidencia_adjunto
+       WHERE numero_incidencia = $1::bigint`,
+      [numeroIncidencia]
+    );
+    if (!result.rows[0]) throw new NotFoundError('La incidencia no tiene evidencia fotográfica.');
+    return {
+      nombreArchivo: result.rows[0].nombre_archivo,
+      tipoMime: result.rows[0].tipo_mime,
+      contenidoBase64: result.rows[0].contenido.toString('base64'),
+    };
+  }, ctx);
 }
 
 export async function getOrdenesTrabajoService(ctx: AuthContext, params: PaginationParams) {
@@ -399,6 +448,29 @@ export async function cerrarOrdenTrabajoService(
   input: { trabajo_realizado: string; horas_trabajadas: number; costo_total: string }
 ) {
   return withTransaction(ctx, async (client) => {
+    const ordenRes = await client.query<{
+      estado: string;
+      id_centro_costo: string;
+      descripcion_tarea: string;
+    }>(
+      `SELECT estado, id_centro_costo::text AS id_centro_costo, descripcion_tarea
+       FROM g2_housekeeping.orden_trabajo
+       WHERE numero_ot = $1::bigint
+       FOR UPDATE`,
+      [numeroOt]
+    );
+    const orden = ordenRes.rows[0];
+    if (!orden) throw new NotFoundError('Orden de trabajo no encontrada.');
+    if (orden.estado === 'Cerrada') throw new DomainRuleError('La orden de trabajo ya está cerrada.');
+    if (orden.estado === 'Anulada') throw new DomainRuleError('Una orden de trabajo anulada no puede cerrarse.');
+
+    const costo = Number(input.costo_total);
+    if (costo > 0 && !ctx.idUsuarioG4) {
+      throw new DomainRuleError(
+        'Tu usuario no está vinculado a Finanzas (id_usuario_g4). Solicita la vinculación antes de cerrar una orden con costo.'
+      );
+    }
+
     const res = await client.query<{ numero_ot: string; estado: string }>(
       `UPDATE g2_housekeeping.orden_trabajo
        SET
@@ -408,11 +480,11 @@ export async function cerrarOrdenTrabajoService(
          trabajo_realizado = $2,
          horas_trabajadas = $3,
          costo_total = $4::numeric(12,2)
-       WHERE numero_ot = $1::bigint
+       WHERE numero_ot = $1::bigint AND estado NOT IN ('Cerrada', 'Anulada')
        RETURNING numero_ot::text AS numero_ot, estado`,
       [numeroOt, input.trabajo_realizado, input.horas_trabajadas, input.costo_total]
     );
-    if (!res.rows[0]) throw new NotFoundError('Orden de trabajo no encontrada.');
+    if (!res.rows[0]) throw new DomainRuleError('La orden de trabajo ya no admite cierre.');
 
     await client.query(
       `UPDATE g2_housekeeping.incidencia i
@@ -422,7 +494,33 @@ export async function cerrarOrdenTrabajoService(
       [numeroOt]
     );
 
-    return res.rows[0];
+    let idGasto: string | null = null;
+    if (costo > 0) {
+      const gastoRes = await client.query<{ id_gasto: string }>(
+        `INSERT INTO g4_finanzas.gasto (
+           id_usuario, id_centro_costo, categoria, proveedor, concepto, monto,
+           comprobante_sustento, estado, modulo_origen, id_referencia_origen
+         )
+         SELECT $1, $2::bigint, 'Mantenimiento', 'Mantenimiento interno', $3,
+                $4::numeric(12,2), $5, 'PENDIENTE', 'M2', $6
+         WHERE NOT EXISTS (
+           SELECT 1 FROM g4_finanzas.gasto
+           WHERE modulo_origen = 'M2' AND id_referencia_origen = $6
+         )
+         RETURNING id_gasto::text AS id_gasto`,
+        [
+          ctx.idUsuarioG4,
+          orden.id_centro_costo,
+          `Costo de OT-${numeroOt}: ${orden.descripcion_tarea}`.slice(0, 250),
+          input.costo_total,
+          `OT-${numeroOt}`,
+          numeroOt,
+        ]
+      );
+      idGasto = gastoRes.rows[0]?.id_gasto ?? null;
+    }
+
+    return { ...res.rows[0], id_gasto: idGasto };
   });
 }
 

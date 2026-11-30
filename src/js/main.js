@@ -29,7 +29,7 @@ const ROUTE_RESOURCES = {
   '/': ['resumen'],
   '/reservas': ['habitaciones', 'huespedes', 'reservas', 'tarifas', 'listaEspera', 'tarifaDinamica', 'catalogos', 'cuentas'],
   '/housekeeping': ['habitaciones', 'reservas', 'ordenesLimpieza', 'incidencias', 'ordenesTrabajo', 'insumos', 'activos', 'preventivo', 'catalogosM2', 'requisiciones'],
-  '/servicios': ['habitaciones', 'reservas', 'cuentas', 'catalogo', 'comandas', 'consumos', 'inventario', 'ordenesCompra', 'proveedores', 'recetas', 'requisiciones'],
+  '/servicios': ['habitaciones', 'reservas', 'cuentas', 'turnos', 'catalogo', 'comandas', 'consumos', 'inventario', 'ordenesCompra', 'proveedores', 'recetas', 'requisiciones'],
   '/finanzas': ['cuentas', 'comprobantes', 'reportes', 'turnos', 'gastos', 'cxc'],
   '/crm': ['huespedes', 'reservas', 'cuentas', 'perfiles', 'campanas', 'reclamos', 'opiniones', 'solicitudes', 'segmentos'],
   '/configuracion': ['bitacoras'],

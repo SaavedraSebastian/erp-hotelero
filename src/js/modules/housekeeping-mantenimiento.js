@@ -28,6 +28,7 @@ import { erpStore } from '../core/store.js';
 import { bindPagedView } from '../components/paged-view.js';
 import { localPager, resetLocalPager } from '../components/pagination.js';
 import { getPagedList, setActivePagedList } from '../services/paged-list.js';
+import { apiV1Request } from '../services/api-client.js';
 import { mapCleaningRows, mapIncidentRows, mapInspectionRows, mapWorkOrderRows } from '../services/erp-mappers.js';
 import {
   AccessDeniedCard,
@@ -73,6 +74,15 @@ const m2Ui = {
   assetSearch: '',
   inspRoomId: '',
 };
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
+    reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+    reader.readAsDataURL(file);
+  });
+}
 
 export function renderHousekeepingModule() {
   const root = parseHtmlTemplate(moduleShellHtml);
@@ -133,6 +143,7 @@ export function renderHousekeepingModule() {
         const origin = getRef(form, 'origin');
         const desc = getRef(form, 'description');
         const counter = getRef(form, 'counter');
+        const evidenceInput = getRef(form, 'evidence');
 
         mount(roomSel, h('option', { value: '' }, '— Ninguna —'), state.rooms.map((rm) => h('option', { value: rm.id }, `Hab. ${rm.number} · ${rm.type}`)));
         mount(assetSel, h('option', { value: '' }, '— Ninguno —'), state.assets.map((a) => h('option', { value: a.id }, `${a.name}${a.roomNumber ? ` · ${/^\d/.test(a.roomNumber) ? `Hab. ${a.roomNumber}` : a.roomNumber}` : ''}`)));
@@ -161,12 +172,23 @@ export function renderHousekeepingModule() {
             erpStore.pushToast({ title: 'Falta la ubicación', detail: 'Elige una habitación, un equipo o ambos.', type: 'warning' });
             return;
           }
+          const file = evidenceInput?.files?.[0];
+          if (file && (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 614_400)) {
+            erpStore.pushToast({ title: 'Evidencia no válida', detail: 'Usa una imagen JPG, PNG o WebP de hasta 600 KB.', type: 'warning' });
+            return;
+          }
+          const evidence = file ? {
+            nombreArchivo: file.name.slice(0, 140),
+            tipoMime: file.type,
+            contenidoBase64: await fileToBase64(file),
+          } : undefined;
           const res = await erpStore.createIncident({
             roomId: roomSel.value || undefined,
             assetId: assetSel.value || undefined,
             priority: priority.value,
             origin: origin.value,
             description: desc.value,
+            evidence,
           });
           if (res?.ok) close();
         });
@@ -602,6 +624,29 @@ export function renderHousekeepingModule() {
           setText(tr, 'category', inc.category);
           setText(tr, 'desc', inc.description);
           setText(tr, 'reporter', `Reportó: ${inc.reportedBy} · ${inc.createdAt}`);
+          if (inc.hasEvidence) {
+            const evidenceButton = getRef(tr, 'evidence');
+            setVisible(tr, 'evidence', true);
+            evidenceButton?.addEventListener('click', () => {
+              openModal({
+                title: `Evidencia ${inc.code}`,
+                subtitle: inc.location,
+                renderBody: () => {
+                  const content = h('div', { className: 'stack-md' }, h('p', { className: 'text-xs text-slate-500' }, 'Cargando imagen…'));
+                  void apiV1Request(`/m2/incidencias/${encodeURIComponent(inc.id)}/evidencia`).then((response) => {
+                    const data = response?.data;
+                    content.replaceChildren(
+                      h('img', { src: `data:${data.tipoMime};base64,${data.contenidoBase64}`, alt: data.nombreArchivo || `Evidencia ${inc.code}`, className: 'w-full rounded-lg border border-slate-200' }),
+                      h('p', { className: 'text-11 text-slate-500' }, data.nombreArchivo || 'Evidencia fotográfica')
+                    );
+                  }).catch((error) => {
+                    content.replaceChildren(h('p', { className: 'text-xs text-danger' }, error?.message || 'No se pudo cargar la evidencia.'));
+                  });
+                  return content;
+                },
+              });
+            });
+          }
           mountRef(tr, 'priority', StatusText({ label: inc.priority, variant: getStatusVariant(inc.priority) }));
           mountRef(tr, 'status', StatusText({ label: inc.status, variant: getStatusVariant(inc.status) }));
           if (canEditCurrentTab) {

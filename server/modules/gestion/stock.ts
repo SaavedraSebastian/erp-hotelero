@@ -32,7 +32,10 @@ export async function aplicarMovimientoStock(
 ): Promise<{ saldo_posterior: string; movimientos: number; cantidad_aplicada: number }> {
   if (!(m.cantidad > 0)) throw new DomainRuleError('La cantidad debe ser mayor a cero.');
 
-  const art = await client.query(`SELECT 1 FROM g3_servicios.articulo_almacen WHERE id_articulo = $1 FOR UPDATE`, [m.id_articulo]);
+  const art = await client.query<{ nombre: string }>(
+    `SELECT nombre FROM g3_servicios.articulo_almacen WHERE id_articulo = $1 FOR UPDATE`,
+    [m.id_articulo]
+  );
   if (!art.rows[0]) throw new DomainRuleError('El artículo de almacén no existe.');
 
   const stockOf = async () => {
@@ -108,7 +111,10 @@ export async function aplicarMovimientoStock(
   );
   const disponible = lotes.rows.reduce((acc, l) => acc + Number(l.cantidad_disponible), 0);
   if (disponible + 1e-9 < m.cantidad && !m.permitirParcial) {
-    throw new DomainRuleError('Stock insuficiente en almacén para registrar esta salida.');
+    throw new DomainRuleError(
+      `Stock insuficiente de "${art.rows[0].nombre}": se requieren ${m.cantidad} y hay ${disponible}. ` +
+      'Repón o ajusta el inventario antes de confirmar la operación.'
+    );
   }
   let restante = Math.min(m.cantidad, disponible);
   const aplicada = restante;
