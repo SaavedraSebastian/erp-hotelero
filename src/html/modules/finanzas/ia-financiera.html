@@ -1,21 +1,88 @@
 <div class="stack-md">
+  <div class="card card-pad stack-md">
+    <div class="row-between gap-3">
+      <div>
+        <h2 class="card-title">Proyecciones financieras</h2>
+        <p class="card-subtitle mt-1">Genera horizontes de 7, 30 o 90 días y compara escenarios sin modificar la contabilidad.</p>
+      </div>
+      <span class="text-11 text-slate-500">Requiere confirmación humana</span>
+    </div>
+    <form class="grid-2" data-ref="projection-form">
+      <div>
+        <label class="field-label">Horizonte</label>
+        <select class="select-control" data-ref="projection-period">
+          <option value="7">7 días</option><option value="30" selected>30 días</option><option value="90">90 días</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Tipo</label>
+        <select class="select-control" data-ref="projection-type">
+          <option value="BASE">Proyección base</option><option value="ESCENARIO">Escenario alternativo</option>
+        </select>
+      </div>
+      <div class="hidden" data-ref="projection-base-wrap">
+        <label class="field-label">Proyección base</label>
+        <select class="select-control" data-ref="projection-base"></select>
+      </div>
+      <div class="hidden" data-ref="projection-assumption-wrap">
+        <label class="field-label">Supuesto del escenario</label>
+        <input class="input-control" maxlength="250" placeholder="Ej. ocupación -10% y costos +5%" data-ref="projection-assumption" />
+      </div>
+      <div class="row-wrap items-end">
+        <button type="submit" class="btn btn-primary" data-ref="projection-submit">Generar proyección</button>
+      </div>
+    </form>
+    <div class="hidden rounded-lg border border-teal-200 bg-teal-soft p-3" data-ref="projection-result"></div>
+  </div>
+
+  <div class="card card-pad stack-sm">
+    <h2 class="card-title">Historial y escenarios</h2>
+    <div data-ref="projections-list"></div>
+  </div>
+
   <div class="card card-pad stack-sm">
     <h2 class="card-title row-gap-sm">
       <span data-ref="alert-icon"></span>
-      <span>Alertas de Anomalías y Riesgo Financiero</span>
+      <span>Alertas registradas por el motor de anomalías</span>
     </h2>
     <div class="divide-list" data-ref="alerts-list"></div>
+  </div>
+
+  <div class="card card-pad stack-sm">
+    <h2 class="card-title">Indicadores operativos calculados</h2>
+    <div class="divide-list" data-ref="derived-alerts-list"></div>
   </div>
 
   <div data-ref="advisor-slot"></div>
 </div>
 
+<template data-tpl="item-proyeccion-financiera">
+  <div class="py-3 border-b border-slate-100 stack-xs">
+    <div class="row-between gap-3">
+      <div class="font-semibold text-xs text-navy" data-ref="title"></div>
+      <div data-ref="status"></div>
+    </div>
+    <div class="grid-2 text-xs">
+      <span data-ref="amount"></span><span data-ref="cash-flow"></span>
+      <span data-ref="range"></span><span data-ref="date"></span>
+    </div>
+    <p class="text-11 text-slate-500" data-ref="assumption"></p>
+  </div>
+</template>
+
 <template data-tpl="item-alerta-financiera">
   <div class="py-2.5 stack-xs">
-    <div class="row-gap-sm text-xs font-semibold" data-ref="headline-wrap">
-      <span data-ref="icon"></span>
-      <span data-ref="headline"></span>
+    <div class="row-between gap-3">
+      <div class="row-gap-sm text-xs font-semibold" data-ref="headline-wrap">
+        <span data-ref="icon"></span>
+        <span data-ref="headline"></span>
+      </div>
+      <div data-ref="status"></div>
     </div>
     <p class="text-11 text-slate-600 ml-5" data-ref="detail"></p>
+    <div class="row-between ml-5 gap-3">
+      <span class="text-11 text-slate-400" data-ref="meta"></span>
+      <button type="button" class="btn btn-outline btn-xs hidden" data-ref="review-btn">Revisar</button>
+    </div>
   </div>
 </template>

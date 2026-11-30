@@ -1,4 +1,27 @@
 <div class="module-templates" hidden>
+  <template data-tpl="modal-checkout-cxc">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-subtle text-xs stack-xs">
+        <strong class="text-navy">Traslado autorizado a Cuentas por Cobrar</strong>
+        <span data-ref="summary"></span>
+        <span>Se creará la deuda, el folio quedará cerrado y el check-out liberará la habitación.</span>
+      </div>
+      <div>
+        <label class="field-label">Motivo de autorización</label>
+        <textarea class="input-control" rows="3" minlength="5" maxlength="500" required
+          placeholder="Ej. Convenio corporativo con pago a 30 días" data-ref="reason"></textarea>
+      </div>
+      <div>
+        <label class="field-label">Fecha de vencimiento</label>
+        <input type="date" class="input-control" required data-ref="due-date" />
+      </div>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-primary" data-ref="submit-btn">Crear CxC y completar check-out</button>
+      </div>
+    </form>
+  </template>
+
   <template data-tpl="modal-habitacion">
     <form class="stack-md">
       <div class="grid-2">

@@ -821,17 +821,30 @@ export function registerM3Gestion(router: Router): void {
     handle((req) =>
       withTransaction(req.authContext!, async (client) => {
         const b = req.body as z.infer<typeof atenderRequisicionSchema>;
-        const cur = await client.query<{ id_articulo: string; cantidad_solicitada: string; estado: string }>(
-          `SELECT id_articulo, cantidad_solicitada::text AS cantidad_solicitada, estado
+        const cur = await client.query<{
+          id_articulo: string;
+          cantidad_solicitada: string;
+          cantidad_atendida: string;
+          estado: string;
+        }>(
+          `SELECT id_articulo, cantidad_solicitada::text AS cantidad_solicitada,
+                  COALESCE(cantidad_atendida, 0)::text AS cantidad_atendida, estado
            FROM g3_servicios.solicitud_reposicion WHERE id_solicitud_externa = $1 FOR UPDATE`,
           [req.params.id]
         );
         const r = cur.rows[0];
         if (!r) throw new NotFoundError('Requisición no encontrada.');
-        if (r.estado !== 'pendiente') throw new DomainRuleError(`La requisición ya está "${r.estado}".`);
+        if (!['pendiente', 'parcialmente atendida'].includes(r.estado)) {
+          throw new DomainRuleError(`La requisición ya está "${r.estado}".`);
+        }
         const pedida = Number(r.cantidad_solicitada);
-        const cantidad = b.cantidad ?? pedida;
-        if (cantidad > pedida + 1e-9) throw new DomainRuleError(`No se puede despachar más de lo solicitado (${pedida}).`);
+        const atendida = Number(r.cantidad_atendida);
+        const pendiente = Math.max(0, pedida - atendida);
+        const cantidad = b.cantidad ?? pendiente;
+        if (!(cantidad > 0)) throw new DomainRuleError('La requisición ya no tiene saldo pendiente por atender.');
+        if (cantidad > pendiente + 1e-9) {
+          throw new DomainRuleError(`No se puede despachar más del saldo pendiente (${pendiente}).`);
+        }
 
         // Sale del almacén por lotes (FIFO por vencimiento); falla si no hay stock suficiente.
         const mov = await aplicarMovimientoStock(client, {
@@ -862,10 +875,12 @@ export function registerM3Gestion(router: Router): void {
 
         const upd = await client.query(
           `UPDATE g3_servicios.solicitud_reposicion
-           SET estado = $2::varchar, cantidad_atendida = $3::numeric(14,3), fecha_hora_atencion = CURRENT_TIMESTAMP
+           SET estado = $2::varchar,
+               cantidad_atendida = COALESCE(cantidad_atendida, 0) + $3::numeric(14,3),
+               fecha_hora_atencion = CURRENT_TIMESTAMP
            WHERE id_solicitud_externa = $1
            RETURNING id_solicitud_externa AS id, estado, cantidad_atendida::text AS cantidad_atendida`,
-          [req.params.id, cantidad + 1e-9 >= pedida ? 'atendida' : 'parcialmente atendida', cantidad]
+          [req.params.id, atendida + cantidad + 1e-9 >= pedida ? 'atendida' : 'parcialmente atendida', cantidad]
         );
         return { ...upd.rows[0], saldo_almacen: mov.saldo_posterior };
       })

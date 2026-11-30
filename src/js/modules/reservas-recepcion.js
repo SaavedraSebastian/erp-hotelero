@@ -893,9 +893,47 @@ export function renderReservasModule() {
 
               getRef(card, 'folio-btn')?.addEventListener('click', () => navigateToView('/facturacion', 'folios'));
               if (canEditCurrentTab) {
-                if (hasBalance) {
+                const roles = new Set((currentUser.officialRoles ?? [currentUser.role]).map((role) => String(role).toUpperCase()));
+                const canSendToCxc = ['ADMINISTRADOR', 'ADMIN_SISTEMA', 'SUPER_ADMIN', 'JEFE_FINANZAS', 'GERENTE_FINANCIERO']
+                  .some((role) => roles.has(role));
+                if (hasBalance && canSendToCxc) {
                   setVisible(card, 'cxc-btn', true);
-                  getRef(card, 'cxc-btn')?.addEventListener('click', () => erpStore.performCheckOut(r.id, true));
+                  getRef(card, 'cxc-btn')?.addEventListener('click', () => {
+                    openModal({
+                      title: `Enviar saldo a CxC · ${r.code}`,
+                      subtitle: `${g?.fullName || 'Huésped'} · ${formatCurrency(folio.balance)}`,
+                      renderBody: (close) => {
+                        const form = cloneModal('modal-checkout-cxc');
+                        const reasonInput = getRef(form, 'reason');
+                        const dueDateInput = getRef(form, 'due-date');
+                        const submitBtn = getRef(form, 'submit-btn');
+                        const defaultDue = new Date();
+                        defaultDue.setDate(defaultDue.getDate() + 30);
+                        dueDateInput.value = defaultDue.toISOString().slice(0, 10);
+                        dueDateInput.min = new Date().toISOString().slice(0, 10);
+                        setText(form, 'summary', `${folio.code} mantiene un saldo de ${formatCurrency(folio.balance)}.`);
+                        getRef(form, 'cancel-btn')?.addEventListener('click', close);
+                        form.addEventListener('submit', async (event) => {
+                          event.preventDefault();
+                          if (reasonInput.value.trim().length < 5) {
+                            reasonInput.setCustomValidity('Indica un motivo de al menos 5 caracteres.');
+                            reasonInput.reportValidity();
+                            return;
+                          }
+                          reasonInput.setCustomValidity('');
+                          submitBtn.disabled = true;
+                          const result = await erpStore.performCheckOut(r.id, true, {
+                            reason: reasonInput.value.trim(),
+                            dueDate: dueDateInput.value,
+                          });
+                          submitBtn.disabled = false;
+                          if (result?.ok) close();
+                        });
+                        reasonInput.addEventListener('input', () => reasonInput.setCustomValidity(''));
+                        return form;
+                      },
+                    });
+                  });
                 }
                 setVisible(card, 'checkout-btn', true);
                 mountRef(card, 'checkout-icon', icon('logOut', 'w-3.5'));

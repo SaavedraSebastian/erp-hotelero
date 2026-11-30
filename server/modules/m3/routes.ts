@@ -16,9 +16,13 @@ import {
   decisionOrdenCompraBodySchema,
   entregarComandaBodySchema,
   enviarOrdenCompraBodySchema,
+  exportarReporteBodySchema,
   m3IdParamSchema,
   motivoBodySchema,
   recibirOrdenCompraBodySchema,
+  reintentarIntegracionBodySchema,
+  resolverIntegracionBodySchema,
+  transferirInventarioBodySchema,
   updateComandaItemBodySchema,
   updateConsumoBodySchema,
   updateOrdenCompraBodySchema,
@@ -208,11 +212,37 @@ export function createM3Router(): Router {
     requirePermission(PERMISSIONS.M3_CATALOGO_ADMINISTRAR),
     ctrl.procesarEnviosExternos
   );
+  router.post(
+    '/integraciones/:id/reintentar',
+    requirePermission(PERMISSIONS.M3_CATALOGO_ADMINISTRAR),
+    validateParams(m3IdParamSchema),
+    validateBody(reintentarIntegracionBodySchema),
+    ctrl.reintentarEnvioExterno
+  );
+  router.post(
+    '/integraciones/:id/resolver',
+    requirePermission(PERMISSIONS.M3_CATALOGO_ADMINISTRAR),
+    validateParams(m3IdParamSchema),
+    validateBody(resolverIntegracionBodySchema),
+    ctrl.resolverEnvioExterno
+  );
   router.get(
     '/reportes/operacional',
     requirePermission(PERMISSIONS.M3_CONSUMO_CONSULTAR),
     validateQuery(paginationQuerySchema),
     ctrl.reporteOperacional
+  );
+  router.post(
+    '/reportes/operacional/exportar',
+    requirePermission(PERMISSIONS.M3_CONSUMO_CONSULTAR),
+    validateBody(exportarReporteBodySchema),
+    ctrl.exportarReporteOperacional
+  );
+  router.get(
+    '/reportes/generados',
+    requirePermission(PERMISSIONS.M3_CONSUMO_CONSULTAR),
+    validateQuery(paginationQuerySchema),
+    ctrl.listReportesGenerados
   );
   router.get(
     '/inventario/:id/kardex',
@@ -226,6 +256,12 @@ export function createM3Router(): Router {
     requirePermission(PERMISSIONS.M3_INVENTARIO_MOVER),
     validateBody(createMovimientoInventarioBodySchema),
     ctrl.registrarMovimientoInventario
+  );
+  router.post(
+    '/inventario/transferencias',
+    requirePermission(PERMISSIONS.M3_INVENTARIO_MOVER),
+    validateBody(transferirInventarioBodySchema),
+    ctrl.transferirInventario
   );
   router.post(
     '/inventario/movimientos/:id/anular',

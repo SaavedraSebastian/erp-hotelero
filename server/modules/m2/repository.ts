@@ -144,6 +144,10 @@ export async function listIncidencias(client: PoolClient, params: PaginationPara
        i.criticidad,
        i.origen,
        i.estado,
+       EXISTS (
+         SELECT 1 FROM g2_housekeeping.incidencia_adjunto ia
+         WHERE ia.numero_incidencia = i.numero_incidencia
+       ) AS tiene_evidencia,
        i.fecha_hora_registro::text AS fecha_hora_registro,
        i.fecha_hora_cierre::text AS fecha_hora_cierre
      FROM g2_housekeeping.incidencia i

@@ -83,6 +83,12 @@ export function createM2Router(): Router {
     validateBody(createIncidentBodySchema),
     ctrl.createIncidencia
   );
+  router.get(
+    '/incidencias/:id/evidencia',
+    requirePermission(PERMISSIONS.M2_MANTENIMIENTO_CONSULTAR),
+    validateParams(m2IdParamSchema),
+    ctrl.getIncidenciaEvidencia
+  );
 
   router.get(
     '/ordenes-trabajo',

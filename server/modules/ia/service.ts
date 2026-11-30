@@ -638,19 +638,33 @@ export async function evaluarFinanzasService(
     escenarioSupuesto?: string | null;
   }
 ) {
-  const agg = await withReadOnlyClient(async (client) => {
+  const { agg, baseProjection } = await withReadOnlyClient(async (client) => {
     const res = await client.query(
       `SELECT
          COALESCE((SELECT SUM(monto) FROM g4_finanzas.cobro WHERE estado = 'REGISTRADO'), 0)::text AS ingresos_totales,
          COALESCE((SELECT SUM(monto) FROM g4_finanzas.gasto WHERE estado = 'APROBADO'), 0)::text AS gastos_aprobados,
          COALESCE((SELECT COUNT(*) FROM g4_finanzas.alerta_financiera WHERE clasificacion = 'PENDIENTE'), 0)::int AS alertas_pendientes`
     );
-    return res.rows[0];
+    let baseProjection: null | { id_proyeccion: string; periodo: number; monto_estimado: string; flujo_caja_estimado: string } = null;
+    if (input.tipo === 'ESCENARIO') {
+      const base = await client.query<{ id_proyeccion: string; periodo: number; monto_estimado: string; flujo_caja_estimado: string }>(
+        `SELECT id_proyeccion, periodo, monto_estimado::text, flujo_caja_estimado::text
+         FROM g4_finanzas.proyeccion_financiera
+         WHERE id_proyeccion = $1 AND tipo = 'BASE'`,
+        [input.idProyeccionBase]
+      );
+      baseProjection = base.rows[0] ?? null;
+      if (!baseProjection) throw new DomainRuleError('La proyección base seleccionada no existe.');
+      if (baseProjection.periodo !== input.periodo) {
+        throw new DomainRuleError('El escenario debe utilizar el mismo horizonte que su proyección base.');
+      }
+    }
+    return { agg: res.rows[0], baseProjection };
   }, ctx);
 
   const aiResult = await generateStructuredJson(
     'Eres un controlador financiero hotelero. Calcula montos proyectados y límites estadísticos sin inventar datos históricos.',
-    `Horizonte ${input.periodo} días (${input.tipo}). Supuesto: ${input.escenarioSupuesto ?? 'Operación estándar'}. Agregados: ${JSON.stringify(agg)}`,
+    `Horizonte ${input.periodo} días (${input.tipo}). Supuesto: ${input.escenarioSupuesto ?? 'Operación estándar'}. Agregados: ${JSON.stringify(agg)}. Proyección base: ${JSON.stringify(baseProjection)}`,
     {
       type: Type.OBJECT,
       properties: {
@@ -702,7 +716,17 @@ export async function evaluarFinanzasService(
     return ins.rows[0];
   });
 
-  return { ...saved, analisis: aiResult.analisis, requiereConfirmacionHumana: true };
+  return {
+    ...saved,
+    analisis: aiResult.analisis,
+    requiereConfirmacionHumana: true,
+    comparacion: baseProjection ? {
+      montoBase: baseProjection.monto_estimado,
+      flujoBase: baseProjection.flujo_caja_estimado,
+      variacionMonto: (aiResult.montoEstimado - Number(baseProjection.monto_estimado)).toFixed(2),
+      variacionFlujo: (aiResult.flujoCajaEstimado - Number(baseProjection.flujo_caja_estimado)).toFixed(2),
+    } : null,
+  };
 }
 
 // 7) M5: Asistente conversacional CRM (sin enviar PII cruda a Gemini)

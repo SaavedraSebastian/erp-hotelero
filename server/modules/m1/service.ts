@@ -3,6 +3,8 @@ import { ConflictError, DomainRuleError, NotFoundError } from '../../shared/erro
 import { buildPaginatedResponse } from '../../shared/pagination/index.ts';
 import { maskDocument, maskEmail, maskPhone } from '../../shared/privacy/masking.ts';
 import type { AuthContext, PaginationParams } from '../../shared/types/context.ts';
+import { findPendingHighAlert } from '../m4/financial-controls.ts';
+import { PERMISSIONS } from '../seguridad/permissions.ts';
 import * as repo from './repository.ts';
 
 export async function getHabitacionesService(ctx: AuthContext, params: PaginationParams) {
@@ -352,6 +354,7 @@ export async function performCheckOutService(
     observaciones?: string | null;
     autorizar_saldo_pendiente: boolean;
     motivo_autorizacion?: string | null;
+    fecha_vencimiento_cxc?: string | null;
   }
 ) {
   return withTransaction(ctx, async (client) => {
@@ -377,18 +380,97 @@ export async function performCheckOutService(
       throw new DomainRuleError(`La estadía ya se encuentra en estado ${estadia.estado}.`);
     }
 
-    const cuentaRes = await client.query<{ id_cuenta: string; saldo_pendiente: string }>(
-      `SELECT id_cuenta, saldo_pendiente::text AS saldo_pendiente
-       FROM g4_finanzas.cuenta
-       WHERE id_reserva = $1::bigint
+    const cuentaRes = await client.query<{
+      id_cuenta: string;
+      saldo_pendiente: string;
+      estado: string;
+      huesped_nombre: string;
+    }>(
+      `SELECT c.id_cuenta, c.saldo_pendiente::text AS saldo_pendiente, c.estado,
+              concat_ws(' ', h.nombres, h.apellidos) AS huesped_nombre
+       FROM g4_finanzas.cuenta c
+       JOIN g1_reservas.huesped h ON h.id_huesped = c.id_huesped
+       WHERE c.id_reserva = $1::bigint
        FOR UPDATE`,
       [estadia.id_reserva]
     );
     const cuenta = cuentaRes.rows[0];
     const saldo = Number(cuenta?.saldo_pendiente ?? 0);
+    if (cuenta) {
+      const alertaAlta = await findPendingHighAlert(client, { idCuenta: cuenta.id_cuenta });
+      if (alertaAlta) {
+        throw new DomainRuleError(
+          `El check-out está bloqueado por la alerta financiera alta ${alertaAlta.id_alerta}. Otro responsable debe revisarla en Facturación y Finanzas antes de continuar.`,
+          'FINANCIAL_ALERT_BLOCKS_CLOSURE'
+        );
+      }
+    }
     if (saldo > 0.01 && !input.autorizar_saldo_pendiente) {
       throw new DomainRuleError(
         `La cuenta mantiene un saldo pendiente de S/ ${saldo.toFixed(2)}. Liquide el folio o autorice traslado.`
+      );
+    }
+    if (saldo > 0.01 && input.autorizar_saldo_pendiente) {
+      const puedeAutorizar = ctx.permisos.includes(PERMISSIONS.M1_CHECKOUT_AUTORIZAR_SALDO)
+        || ctx.permisos.includes('*')
+        || ctx.roles.some((role) => ['ADMINISTRADOR', 'ADMIN_SISTEMA', 'SUPER_ADMIN', 'JEFE_FINANZAS', 'GERENTE_FINANCIERO'].includes(role.toUpperCase()));
+      if (!puedeAutorizar) {
+        throw new DomainRuleError('No cuentas con autorización financiera para trasladar el saldo a cuentas por cobrar.');
+      }
+    }
+
+    let idCxc: string | null = null;
+    if (cuenta && saldo > 0.01) {
+      if (cuenta.estado !== 'ACTIVA') {
+        throw new DomainRuleError('El folio con saldo pendiente no se encuentra activo. Finanzas debe regularizarlo antes del check-out.');
+      }
+      const cxcExistente = await client.query<{ id: string }>(
+        `SELECT id_cuenta_por_cobrar::text AS id
+         FROM g4_finanzas.cuenta_por_cobrar
+         WHERE id_cuenta = $1 AND estado IN ('VIGENTE', 'VENCIDA')
+         LIMIT 1`,
+        [cuenta.id_cuenta]
+      );
+      if (cxcExistente.rows[0]) {
+        throw new ConflictError('El folio ya tiene una cuenta por cobrar vigente.');
+      }
+      const cxc = await client.query<{ id: string }>(
+        `INSERT INTO g4_finanzas.cuenta_por_cobrar (
+           id_cuenta, razon_social_cliente, fecha_emision, fecha_vencimiento,
+           monto_original, monto_pagado, estado, nota_seguimiento
+         ) VALUES (
+           $1, $2, CURRENT_DATE, COALESCE($3::date, CURRENT_DATE + 30),
+           $4::numeric(12,2), 0, 'VIGENTE', $5
+         )
+         RETURNING id_cuenta_por_cobrar::text AS id`,
+        [
+          cuenta.id_cuenta,
+          cuenta.huesped_nombre,
+          input.fecha_vencimiento_cxc ?? null,
+          saldo.toFixed(2),
+          `Derivada durante check-out. ${input.motivo_autorizacion?.trim()}`,
+        ]
+      );
+      idCxc = cxc.rows[0].id;
+    }
+
+    if (cuenta?.estado === 'ACTIVA') {
+      await client.query(
+        `UPDATE g4_finanzas.cuenta
+         SET saldo_pendiente = CASE WHEN $2::boolean THEN 0 ELSE saldo_pendiente END,
+             estado = 'CERRADA',
+             fecha_cierre = CURRENT_TIMESTAMP,
+             cerrada_por_codigo = $3,
+             motivo_cierre = $4
+         WHERE id_cuenta = $1`,
+        [
+          cuenta.id_cuenta,
+          Boolean(idCxc),
+          ctx.codigoUsuario,
+          idCxc
+            ? `Saldo trasladado a CxC ${idCxc}: ${input.motivo_autorizacion?.trim()}`
+            : 'Folio liquidado durante check-out',
+        ]
       );
     }
 
@@ -441,7 +523,13 @@ export async function performCheckOutService(
       ]
     );
 
-    return { id_estadia: idEstadia, estado: 'FINALIZADA', orden_limpieza_generada: true };
+    return {
+      id_estadia: idEstadia,
+      estado: 'FINALIZADA',
+      cuenta_cerrada: cuenta?.id_cuenta ?? null,
+      cuenta_por_cobrar: idCxc,
+      orden_limpieza_generada: true,
+    };
   });
 }
 

@@ -5,6 +5,7 @@ import { validateBody, validateParams, validateQuery } from '../../middleware/va
 import { withReadOnlyClient, withTransaction } from '../../shared/database/transaction.ts';
 import { DomainRuleError, NotFoundError } from '../../shared/errors/app-error.ts';
 import { dateOnlySchema, motivoSchema, positiveMoneyStringSchema, varcharIdSchema } from '../../shared/validation/common.ts';
+import { registerPaymentAnomaly } from '../m4/financial-controls.ts';
 import { emitirComprobanteService } from '../m4/service.ts';
 import { PERMISSIONS } from '../seguridad/permissions.ts';
 import { handle } from './helpers.ts';
@@ -13,7 +14,14 @@ const idParam = z.object({ id: varcharIdSchema });
 
 export const pagoCxcSchema = z.object({
   monto: positiveMoneyStringSchema,
+  id_turno_caja: varcharIdSchema,
+  medio_pago: z.enum(['EFECTIVO', 'TARJETA', 'TRANSFERENCIA', 'BILLETERA_DIGITAL']),
+  referencia_pago: z.string().trim().max(100).optional().nullable(),
+  clave_idempotencia: z.string().trim().min(8).max(80),
   nota: z.string().trim().max(200).optional().nullable(),
+}).refine((data) => data.medio_pago === 'EFECTIVO' || Boolean(data.referencia_pago?.trim()), {
+  message: 'Los pagos distintos de efectivo requieren una referencia de operación.',
+  path: ['referencia_pago'],
 });
 
 export const movimientoCajaSchema = z.object({
@@ -53,7 +61,8 @@ export async function resumenFinanciero(client: import('pg').PoolClient, desde?:
   const totales = await client.query(
     `SELECT
        (SELECT COALESCE(SUM(total), 0) FROM g4_finanzas.comprobante
-         WHERE estado = ANY($3::text[]) AND fecha_emision::date BETWEEN $1::date AND $2::date)::text AS facturado,
+         WHERE tipo <> 'NOTA_CREDITO' AND estado = ANY($3::text[])
+           AND fecha_emision::date BETWEEN $1::date AND $2::date)::text AS facturado,
        (SELECT COALESCE(SUM(monto), 0) FROM g4_finanzas.cobro
          WHERE estado = 'REGISTRADO' AND fecha_hora::date BETWEEN $1::date AND $2::date)::text AS cobrado,
        (SELECT COALESCE(SUM(saldo_pendiente), 0) FROM g4_finanzas.cuenta_por_cobrar WHERE estado IN ('VIGENTE', 'VENCIDA'))::text AS por_cobrar,
@@ -74,7 +83,8 @@ export async function resumenFinanciero(client: import('pg').PoolClient, desde?:
      )
      SELECT w.desde::text AS desde, w.hasta::text AS hasta,
             (SELECT COALESCE(SUM(c.total), 0) FROM g4_finanzas.comprobante c
-              WHERE c.estado = ANY($1::text[]) AND c.fecha_emision::date BETWEEN w.desde AND w.hasta)::float AS ingresos,
+              WHERE c.tipo <> 'NOTA_CREDITO' AND c.estado = ANY($1::text[])
+                AND c.fecha_emision::date BETWEEN w.desde AND w.hasta)::float AS ingresos,
             (SELECT COALESCE(SUM(g.monto), 0) FROM g4_finanzas.gasto g
               WHERE g.estado = 'APROBADO' AND g.fecha BETWEEN w.desde AND w.hasta)::float AS egresos
      FROM w ORDER BY w.desde`,
@@ -88,7 +98,8 @@ export async function resumenFinanciero(client: import('pg').PoolClient, desde?:
      )
      SELECT to_char(m.inicio, 'YYYY-MM') AS mes,
             (SELECT COALESCE(SUM(c.total), 0) FROM g4_finanzas.comprobante c
-              WHERE c.estado = ANY($1::text[]) AND c.fecha_emision::date >= m.inicio AND c.fecha_emision::date < (m.inicio + interval '1 month'))::float AS ingresos,
+              WHERE c.tipo <> 'NOTA_CREDITO' AND c.estado = ANY($1::text[])
+                AND c.fecha_emision::date >= m.inicio AND c.fecha_emision::date < (m.inicio + interval '1 month'))::float AS ingresos,
             (SELECT COALESCE(SUM(g.monto), 0) FROM g4_finanzas.gasto g
               WHERE g.estado = 'APROBADO' AND g.fecha >= m.inicio AND g.fecha < (m.inicio + interval '1 month'))::float AS egresos
      FROM m ORDER BY m.inicio`,
@@ -152,21 +163,69 @@ export function registerM4Gestion(router: Router): void {
     handle((req) =>
       withTransaction(req.authContext!, async (client) => {
         const b = req.body as z.infer<typeof pagoCxcSchema>;
-        const cur = await client.query<{ estado: string; saldo_pendiente: string }>(
-          `SELECT estado, saldo_pendiente::text AS saldo_pendiente
+        const idUsuario = requireG4User(req.authContext!);
+        await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [b.clave_idempotencia]);
+        const previo = await client.query(
+          `SELECT id_cobro, estado, monto::text AS monto
+           FROM g4_finanzas.cobro WHERE clave_idempotencia = $1 LIMIT 1`,
+          [b.clave_idempotencia]
+        );
+        if (previo.rows[0]) return { ...previo.rows[0], idempotente: true };
+
+        const turno = await client.query<{ estado: string }>(
+          `SELECT estado FROM g4_finanzas.turno_caja WHERE id_turno_caja = $1 FOR UPDATE`,
+          [b.id_turno_caja]
+        );
+        if (!turno.rows[0] || turno.rows[0].estado !== 'ABIERTA') {
+          throw new DomainRuleError('La cobranza requiere un turno de caja abierto.');
+        }
+
+        const cur = await client.query<{
+          estado: string;
+          saldo_pendiente: string;
+          id_cuenta: string | null;
+          id_comprobante: string | null;
+        }>(
+          `SELECT estado, saldo_pendiente::text AS saldo_pendiente, id_cuenta, id_comprobante
            FROM g4_finanzas.cuenta_por_cobrar WHERE id_cuenta_por_cobrar = $1 FOR UPDATE`,
           [req.params.id]
         );
         const row = cur.rows[0];
         if (!row) throw new NotFoundError('Cuenta por cobrar no encontrada.');
-        if (row.estado === 'PAGADA') throw new DomainRuleError('La cuenta por cobrar ya está pagada.');
+        if (!['VIGENTE', 'VENCIDA'].includes(row.estado)) {
+          throw new DomainRuleError(`No se pueden registrar pagos en una CxC con estado ${row.estado}.`);
+        }
         if (Number(b.monto) > Number(row.saldo_pendiente) + 0.001) {
           throw new DomainRuleError(`El pago (S/ ${b.monto}) supera el saldo pendiente (S/ ${row.saldo_pendiente}).`);
         }
+        const cobro = await client.query<{ id_cobro: string; estado: string }>(
+          `INSERT INTO g4_finanzas.cobro (
+             id_cuenta, id_turno_caja, id_usuario, id_comprobante, id_cuenta_por_cobrar,
+             monto, medio_pago, referencia_pago, clave_idempotencia
+           ) VALUES ($1, $2, $3, $4, $5, $6::numeric(12,2), $7, $8, $9)
+           RETURNING id_cobro, estado`,
+          [
+            row.id_cuenta,
+            b.id_turno_caja,
+            idUsuario,
+            row.id_comprobante,
+            req.params.id,
+            b.monto,
+            b.medio_pago,
+            b.referencia_pago?.trim() || null,
+            b.clave_idempotencia,
+          ]
+        );
+
         // El trigger de la tabla recalcula el estado (VIGENTE / VENCIDA / PAGADA) y el saldo.
         const upd = await client.query(
           `UPDATE g4_finanzas.cuenta_por_cobrar
            SET monto_pagado = monto_pagado + $2::numeric(12,2),
+               estado = CASE
+                 WHEN monto_pagado + $2::numeric(12,2) >= monto_original THEN 'PAGADA'
+                 WHEN fecha_vencimiento < CURRENT_DATE THEN 'VENCIDA'
+                 ELSE 'VIGENTE'
+               END,
                nota_seguimiento = CASE WHEN $3::text IS NULL THEN nota_seguimiento
                                        ELSE concat_ws(' | ', nota_seguimiento, $3::text) END
            WHERE id_cuenta_por_cobrar = $1
@@ -174,7 +233,28 @@ export function registerM4Gestion(router: Router): void {
                      saldo_pendiente::text AS saldo_pendiente, estado`,
           [req.params.id, b.monto, b.nota ?? null]
         );
-        return upd.rows[0];
+        if (row.id_cuenta) {
+          await client.query(
+            `INSERT INTO g4_finanzas.historial_cuenta
+               (id_cuenta, id_usuario, tipo_movimiento, importe, motivo, detalle)
+             VALUES ($1, $2, 'COBRO', $3::numeric(12,2), $4, $5::jsonb)`,
+            [
+              row.id_cuenta,
+              idUsuario,
+              b.monto,
+              `Cobranza de CxC ${req.params.id}`,
+              JSON.stringify({ id_cobro: cobro.rows[0].id_cobro, medio_pago: b.medio_pago, referencia_pago: b.referencia_pago ?? null }),
+            ]
+          );
+        }
+        const alerta = await registerPaymentAnomaly(client, {
+          idCobro: cobro.rows[0].id_cobro,
+          idUsuario,
+          idCuenta: row.id_cuenta,
+          idTurnoCaja: b.id_turno_caja,
+          monto: Number(b.monto),
+        });
+        return { ...upd.rows[0], ...cobro.rows[0], idempotente: false, alerta_financiera: alerta };
       })
     )
   );
@@ -227,7 +307,7 @@ export function registerM4Gestion(router: Router): void {
   // ---- Anular un comprobante emitiendo su nota de crédito (anulación total) en una sola transacción
   router.post(
     '/comprobantes/:id/anular',
-    requirePermission(PERMISSIONS.M4_COMPROBANTE_EMITIR),
+    requirePermission(PERMISSIONS.M4_COMPROBANTE_ANULAR),
     validateParams(idParam),
     validateBody(anularComprobanteSchema),
     handle(
@@ -235,8 +315,10 @@ export function registerM4Gestion(router: Router): void {
         withTransaction(req.authContext!, async (client) => {
           const b = req.body as z.infer<typeof anularComprobanteSchema>;
           const ref = await client.query(
-            `SELECT id_comprobante, id_cuenta, tipo, serie, estado, tipo_documento_cliente, numero_documento_cliente,
-                    razon_social_cliente, direccion_cliente, operacion_gravada::text AS operacion_gravada
+            `SELECT id_comprobante, id_cuenta, numero_consumo_origen, tipo, serie, estado, cdr_estado,
+                    tipo_documento_cliente, numero_documento_cliente,
+                    correlativo, razon_social_cliente, direccion_cliente,
+                    operacion_gravada::text AS operacion_gravada, total::text AS total
              FROM g4_finanzas.comprobante WHERE id_comprobante = $1 FOR UPDATE`,
             [req.params.id]
           );
@@ -244,12 +326,28 @@ export function registerM4Gestion(router: Router): void {
           if (!c) throw new NotFoundError('Comprobante no encontrado.');
           if (c.tipo === 'NOTA_CREDITO') throw new DomainRuleError('Una nota de crédito no se anula.');
           if (c.estado === 'ANULADO') throw new DomainRuleError('El comprobante ya está anulado.');
+          if (!['ACEPTADO_SUNAT', 'OBSERVADO'].includes(String(c.cdr_estado))) {
+            throw new DomainRuleError('La nota de crédito solo puede emitirse sobre un comprobante aceptado por SUNAT/OSE.');
+          }
+          const existente = await client.query<{ serie: string; correlativo: number }>(
+            `SELECT serie, correlativo
+             FROM g4_finanzas.comprobante
+             WHERE id_comprobante_ref = $1 AND tipo = 'NOTA_CREDITO'
+             LIMIT 1`,
+            [c.id_comprobante]
+          );
+          if (existente.rows[0]) {
+            throw new DomainRuleError(
+              `El comprobante ya tiene la nota de crédito ${existente.rows[0].serie}-${existente.rows[0].correlativo}.`
+            );
+          }
 
           // Serie de la nota: misma letra que el comprobante (F/B) + C01, según la convención SUNAT.
           const nota = await emitirComprobanteService(
             req.authContext!,
             {
               id_cuenta: c.id_cuenta,
+              numero_consumo_origen: c.numero_consumo_origen,
               tipo: 'NOTA_CREDITO',
               serie: `${String(c.serie).charAt(0)}C01`,
               tipo_documento_cliente: c.tipo_documento_cliente,
@@ -257,13 +355,27 @@ export function registerM4Gestion(router: Router): void {
               razon_social_cliente: c.razon_social_cliente,
               direccion_cliente: c.direccion_cliente,
               operacion_gravada: c.operacion_gravada,
+              total_operacion: c.total,
               id_comprobante_ref: c.id_comprobante,
               motivo_nota: b.motivo_nota,
             },
             client
           );
-          await client.query(`UPDATE g4_finanzas.comprobante SET estado = 'ANULADO' WHERE id_comprobante = $1`, [c.id_comprobante]);
-          return { comprobante_anulado: c.id_comprobante, nota_credito: nota };
+          await client.query(
+            `UPDATE g4_finanzas.comprobante
+             SET anulacion_solicitada = TRUE,
+                 fecha_solicitud_anulacion = CURRENT_TIMESTAMP,
+                 id_usuario_solicita_anulacion = $2,
+                 motivo_solicitud_anulacion = $3
+             WHERE id_comprobante = $1`,
+            [c.id_comprobante, requireG4User(req.authContext!), b.motivo_nota]
+          );
+          return {
+            comprobante_pendiente_anulacion: c.id_comprobante,
+            documento_original: `${c.serie}-${c.correlativo}`,
+            nota_credito: nota,
+            mensaje: 'La anulación fiscal se completará cuando SUNAT/OSE acepte la nota de crédito.',
+          };
         }),
       201
     )

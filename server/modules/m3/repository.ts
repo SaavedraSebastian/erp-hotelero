@@ -104,6 +104,7 @@ export async function listComandas(client: PoolClient, params: PaginationParams)
        c.id_mesa,
        c.nombre_mesa_capturado,
        c.modalidad,
+       c.forma_cobro_programada,
        c.estado,
        c.fecha_hora_apertura::text AS fecha_hora_apertura,
        c.fecha_hora_entrega::text AS fecha_hora_entrega,
@@ -174,6 +175,11 @@ export async function listConsumos(client: PoolClient, params: PaginationParams)
        con.id_punto_venta,
        pv.nombre AS punto_venta_nombre,
        con.forma_cobro,
+       con.medio_pago_directo,
+       con.id_turno_caja_externo,
+       con.referencia_pago,
+       con.monto_recibido::text AS monto_recibido,
+       con.vuelto::text AS vuelto,
        con.importe_total::text AS importe_total,
        con.estado,
        con.fecha_hora_registro::text AS fecha_hora_registro,
@@ -289,6 +295,12 @@ export async function listInventario(client: PoolClient, params: PaginationParam
        aa.estado,
        aa.id_categoria,
        aa.id_unidad_medida,
+       (SELECT pa.id_proveedor
+          FROM g3_servicios.proveedor_articulo pa
+          JOIN g3_servicios.proveedor p ON p.id_proveedor = pa.id_proveedor AND p.estado = 'activo'
+         WHERE pa.id_articulo = aa.id_articulo
+         ORDER BY pa.precio_referencia ASC, pa.plazo_entrega_dias ASC, pa.id_proveedor ASC
+         LIMIT 1) AS id_proveedor_preferido,
        (SELECT l.costo_unitario FROM g3_servicios.lote_articulo l
          WHERE l.id_articulo = aa.id_articulo ORDER BY l.fecha_creacion DESC LIMIT 1)::text AS costo_unitario,
        (SELECT MIN(l.fecha_vencimiento) FROM g3_servicios.lote_articulo l
@@ -396,7 +408,8 @@ export async function listEnviosExternos(client: PoolClient, params: PaginationP
   const rows = await client.query(
     `SELECT ee.id_envio, ee.destino, ee.tipo_envio, ee.id_referencia,
             ee.estado, ee.numero_intento, ee.fecha_hora_intento::text AS fecha_hora_intento,
-            ee.motivo_rechazo
+            ee.motivo_rechazo, ee.fecha_proximo_intento::text AS fecha_proximo_intento,
+            ee.resuelto_manualmente, ee.resolucion, ee.fecha_resolucion::text AS fecha_resolucion
      FROM g3_servicios.envio_externo ee
      ${whereClause}
      ORDER BY ee.fecha_hora_intento DESC, ee.id_envio DESC
@@ -435,6 +448,10 @@ export async function listOrdenesCompra(client: PoolClient, params: PaginationPa
        oc.decision_aprobacion,
        oc.motivo_decision,
        oc.medio_envio,
+       oc.resultado_envio,
+       oc.numero_intento_envio,
+       oc.ultimo_error_envio,
+       oc.id_envio_proveedor,
        oc.usuario_creacion,
        COALESCE(
          (

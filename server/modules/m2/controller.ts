@@ -91,6 +91,14 @@ export async function createIncidencia(req: Request, res: Response, next: NextFu
   }
 }
 
+export async function getIncidenciaEvidencia(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json({ data: await service.getIncidenciaEvidenciaService(req.authContext!, String(req.params.id)) });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function listOrdenesTrabajo(req: Request, res: Response, next: NextFunction) {
   try {
     const params = parsePagination(req.query as Record<string, unknown>);

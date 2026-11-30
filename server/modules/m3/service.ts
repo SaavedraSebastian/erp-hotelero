@@ -4,6 +4,9 @@ import { ConflictError, DomainRuleError, ForbiddenError, NotFoundError } from '.
 import { buildPaginatedResponse } from '../../shared/pagination/index.ts';
 import type { AuthContext, PaginationParams } from '../../shared/types/context.ts';
 import { aplicarMovimientoStock } from '../gestion/stock.ts';
+import { registerPaymentAnomaly } from '../m4/financial-controls.ts';
+import { createTextPdf } from '../m4/document-delivery.ts';
+import { deliverPurchaseOrderService } from './purchase-delivery.ts';
 import * as repo from './repository.ts';
 
 function genCode(prefix: string): string {
@@ -11,6 +14,56 @@ function genCode(prefix: string): string {
   // instancias del servidor y solicitudes creadas en el mismo milisegundo.
   const entropy = crypto.randomUUID().replaceAll('-', '').toUpperCase();
   return `${prefix}-${entropy}`.slice(0, 30);
+}
+
+type DirectPaymentData = {
+  medio_pago_directo?: 'EFECTIVO' | 'TARJETA' | 'TRANSFERENCIA' | 'BILLETERA_DIGITAL' | null;
+  id_turno_caja_externo?: string | null;
+  referencia_pago?: string | null;
+  monto_recibido?: string | null;
+};
+
+async function resolveDirectPayment(
+  client: import('pg').PoolClient,
+  ctx: AuthContext,
+  input: DirectPaymentData,
+  total: string
+) {
+  if (!ctx.idUsuarioG4) {
+    throw new DomainRuleError('Tu usuario no está vinculado a Finanzas y no puede registrar pagos directos.');
+  }
+  if (!input.medio_pago_directo || !input.id_turno_caja_externo || !input.monto_recibido) {
+    throw new DomainRuleError('El pago directo requiere medio de pago, turno de caja e importe recibido.');
+  }
+  const turno = await client.query<{ estado: string }>(
+    `SELECT estado
+     FROM g4_finanzas.turno_caja
+     WHERE id_turno_caja = $1
+       AND id_sede = NULLIF(current_setting('app.sede_id', true), '')
+     FOR UPDATE`,
+    [input.id_turno_caja_externo]
+  );
+  if (!turno.rows[0] || turno.rows[0].estado !== 'ABIERTA') {
+    throw new DomainRuleError('El pago directo requiere un turno de caja abierto en la sede actual.');
+  }
+  const recibido = Number(input.monto_recibido);
+  const importe = Number(total);
+  if (!Number.isFinite(recibido) || recibido + 0.001 < importe) {
+    throw new DomainRuleError(`El importe recibido no puede ser menor que el total (S/ ${importe.toFixed(2)}).`);
+  }
+  if (input.medio_pago_directo !== 'EFECTIVO' && Math.abs(recibido - importe) > 0.001) {
+    throw new DomainRuleError('Los pagos distintos de efectivo deben registrarse por el importe exacto.');
+  }
+  if (input.medio_pago_directo !== 'EFECTIVO' && !input.referencia_pago?.trim()) {
+    throw new DomainRuleError('El medio de pago seleccionado requiere una referencia de operación.');
+  }
+  return {
+    medio: input.medio_pago_directo,
+    turno: input.id_turno_caja_externo,
+    referencia: input.referencia_pago?.trim() || null,
+    recibido: recibido.toFixed(2),
+    vuelto: input.medio_pago_directo === 'EFECTIVO' ? (recibido - importe).toFixed(2) : '0.00',
+  };
 }
 
 async function registrarEnvioPendiente(
@@ -133,6 +186,7 @@ export async function createComandaService(
     modalidad: 'mesa' | 'habitación';
     id_mesa?: string | null;
     id_estadia_externa?: string | null;
+    forma_cobro_programada: 'pago directo' | 'cargo a la habitación' | 'incluido en paquete';
     items: Array<{ id_item_catalogo: string; cantidad: number; observacion_preparacion?: string | null }>;
   }
 ) {
@@ -182,8 +236,8 @@ export async function createComandaService(
     await client.query(
       `INSERT INTO g3_servicios.comanda (
          numero_comanda, id_punto_venta, id_mesa, nombre_mesa_capturado,
-         modalidad, estado, fecha_hora_apertura, id_estadia_externa
-       ) VALUES ($1, $2, $3, $4, $5, 'pendiente', CURRENT_TIMESTAMP, $6)`,
+         modalidad, estado, fecha_hora_apertura, id_estadia_externa, forma_cobro_programada
+       ) VALUES ($1, $2, $3, $4, $5, 'pendiente', CURRENT_TIMESTAMP, $6, $7)`,
       [
         numeroComanda,
         input.id_punto_venta,
@@ -191,6 +245,7 @@ export async function createComandaService(
         mesaNombre,
         input.modalidad,
         externalStayId,
+        input.forma_cobro_programada,
       ]
     );
 
@@ -247,9 +302,9 @@ async function requireEditableComanda(
   );
   const comanda = result.rows[0];
   if (!comanda) throw new NotFoundError('Comanda no encontrada.');
-  if (!['pendiente', 'en preparación'].includes(comanda.estado)) {
+  if (comanda.estado !== 'pendiente') {
     throw new ConflictError(
-      `La comanda está "${comanda.estado}" y sus ítems ya no pueden modificarse.`,
+      `La comanda está "${comanda.estado}". Los ítems solo pueden modificarse antes de iniciar la preparación.`,
       'M3_COMANDA_ITEMS_LOCKED'
     );
   }
@@ -371,7 +426,7 @@ export async function entregarComandaYCrearConsumoService(
     forma_cobro: 'pago directo' | 'cargo a la habitación' | 'incluido en paquete';
     id_cuenta_cobro_externa?: string | null;
     id_paquete_externo?: string | null;
-  }
+  } & DirectPaymentData
 ) {
   return withTransaction(ctx, async (client) => {
     // Los triggers heredados de M3 contienen referencias no calificadas (p. ej. "consumo").
@@ -384,8 +439,9 @@ export async function entregarComandaYCrearConsumoService(
       id_punto_venta: string;
       id_estadia_externa: string | null;
       estado: string;
+      forma_cobro_programada: string | null;
     }>(
-      `SELECT numero_comanda, id_punto_venta, id_estadia_externa, estado
+      `SELECT numero_comanda, id_punto_venta, id_estadia_externa, estado, forma_cobro_programada
        FROM g3_servicios.comanda
        WHERE numero_comanda = $1 FOR UPDATE`,
       [numeroComanda]
@@ -399,6 +455,11 @@ export async function entregarComandaYCrearConsumoService(
       throw new ConflictError(
         `La comanda debe estar "lista" para entregarse; actualmente está "${comanda.estado}".`,
         'M3_INVALID_COMANDA_STATE'
+      );
+    }
+    if (comanda.forma_cobro_programada && comanda.forma_cobro_programada !== input.forma_cobro) {
+      throw new DomainRuleError(
+        `La comanda fue registrada como "${comanda.forma_cobro_programada}" y no puede entregarse como "${input.forma_cobro}".`
       );
     }
 
@@ -434,13 +495,20 @@ export async function entregarComandaYCrearConsumoService(
       return { ...d, importe };
     });
     const importeTotal = lineas.reduce((acc, l) => acc + l.importe, 0).toFixed(2);
+    const payment = input.forma_cobro === 'pago directo'
+      ? await resolveDirectPayment(client, ctx, input, importeTotal)
+      : null;
     const numeroConsumo = genCode('CON');
 
     await client.query(
       `INSERT INTO g3_servicios.consumo (
          numero_consumo, id_punto_venta, id_paquete_externo, id_cuenta_cobro_externa,
-         importe_total, forma_cobro, estado, fecha_hora_registro, id_estadia_externa
-       ) VALUES ($1, $2, $3, $4, $5::numeric(12,2), $6, 'por confirmar', CURRENT_TIMESTAMP, $7)`,
+         importe_total, forma_cobro, estado, fecha_hora_registro, id_estadia_externa,
+         medio_pago_directo, id_turno_caja_externo, referencia_pago, monto_recibido, vuelto
+       ) VALUES (
+         $1, $2, $3, $4, $5::numeric(12,2), $6, 'por confirmar', CURRENT_TIMESTAMP, $7,
+         $8, $9, $10, $11::numeric(12,2), $12::numeric(12,2)
+       )`,
       [
         numeroConsumo,
         comanda.id_punto_venta,
@@ -449,6 +517,11 @@ export async function entregarComandaYCrearConsumoService(
         importeTotal,
         input.forma_cobro,
         comanda.id_estadia_externa,
+        payment?.medio ?? null,
+        payment?.turno ?? null,
+        payment?.referencia ?? null,
+        payment?.recibido ?? null,
+        payment?.vuelto ?? null,
       ]
     );
 
@@ -583,7 +656,7 @@ export async function completarSolicitudServicioService(
     forma_cobro: 'pago directo' | 'cargo a la habitación' | 'incluido en paquete';
     id_cuenta_cobro_externa?: string | null;
     id_paquete_externo?: string | null;
-  }
+  } & DirectPaymentData
 ) {
   return withTransaction(ctx, async (client) => {
     const requestRes = await client.query<{
@@ -613,15 +686,22 @@ export async function completarSolicitudServicioService(
       throw new DomainRuleError('El servicio incluido exige un paquete vigente.');
     }
     const importe = (input.cantidad_prestada * Number(request.precio_capturado)).toFixed(2);
+    const payment = input.forma_cobro === 'pago directo'
+      ? await resolveDirectPayment(client, ctx, input, importe)
+      : null;
     const numeroConsumo = genCode('CON');
     await client.query(
       `INSERT INTO g3_servicios.consumo (
          numero_consumo, id_punto_venta, id_paquete_externo, id_cuenta_cobro_externa,
-         importe_total, forma_cobro, estado, fecha_hora_registro, id_estadia_externa
-       ) SELECT $1, ic.id_punto_venta, $2, $3, $4::numeric(12,2), $5, 'por confirmar', CURRENT_TIMESTAMP, $6
+         importe_total, forma_cobro, estado, fecha_hora_registro, id_estadia_externa,
+         medio_pago_directo, id_turno_caja_externo, referencia_pago, monto_recibido, vuelto
+       ) SELECT $1, ic.id_punto_venta, $2, $3, $4::numeric(12,2), $5, 'por confirmar', CURRENT_TIMESTAMP, $6,
+                $8, $9, $10, $11::numeric(12,2), $12::numeric(12,2)
          FROM g3_servicios.item_catalogo ic WHERE ic.id_item_catalogo = $7`,
       [numeroConsumo, input.id_paquete_externo ?? null, input.id_cuenta_cobro_externa ?? null,
-       importe, input.forma_cobro, request.id_estadia_externa, request.id_item_catalogo]
+       importe, input.forma_cobro, request.id_estadia_externa, request.id_item_catalogo,
+       payment?.medio ?? null, payment?.turno ?? null, payment?.referencia ?? null,
+       payment?.recibido ?? null, payment?.vuelto ?? null]
     );
     await client.query(
       `INSERT INTO g3_servicios.detalle_consumo (
@@ -665,7 +745,7 @@ export async function createConsumoService(
     id_cuenta_cobro_externa?: string | null;
     id_paquete_externo?: string | null;
     items: Array<{ id_item_catalogo: string; cantidad: number; importe_cobrado?: string }>;
-  }
+  } & DirectPaymentData
 ) {
   return withTransaction(ctx, async (client) => {
     const point = await client.query<{ estado: string }>(
@@ -715,11 +795,18 @@ export async function createConsumoService(
     }
 
     const total = resolvedLines.reduce((acc, l) => acc + Number(l.importe), 0).toFixed(2);
+    const payment = input.forma_cobro === 'pago directo'
+      ? await resolveDirectPayment(client, ctx, input, total)
+      : null;
     await client.query(
       `INSERT INTO g3_servicios.consumo (
          numero_consumo, id_punto_venta, id_paquete_externo, id_cuenta_cobro_externa,
-         importe_total, forma_cobro, estado, fecha_hora_registro, id_estadia_externa
-       ) VALUES ($1, $2, $3, $4, $5::numeric(12,2), $6, 'por confirmar', CURRENT_TIMESTAMP, $7)`,
+         importe_total, forma_cobro, estado, fecha_hora_registro, id_estadia_externa,
+         medio_pago_directo, id_turno_caja_externo, referencia_pago, monto_recibido, vuelto
+       ) VALUES (
+         $1, $2, $3, $4, $5::numeric(12,2), $6, 'por confirmar', CURRENT_TIMESTAMP, $7,
+         $8, $9, $10, $11::numeric(12,2), $12::numeric(12,2)
+       )`,
       [
         numeroConsumo,
         input.id_punto_venta,
@@ -728,6 +815,11 @@ export async function createConsumoService(
         total,
         input.forma_cobro,
         externalStayId,
+        payment?.medio ?? null,
+        payment?.turno ?? null,
+        payment?.referencia ?? null,
+        payment?.recibido ?? null,
+        payment?.vuelto ?? null,
       ]
     );
 
@@ -761,7 +853,7 @@ export async function actualizarConsumoService(
     id_cuenta_cobro_externa?: string | null;
     id_paquete_externo?: string | null;
     items: Array<{ id_item_catalogo: string; cantidad: number; importe_cobrado?: string }>;
-  }
+  } & DirectPaymentData
 ) {
   return withTransaction(ctx, async (client) => {
     const consumoRes = await client.query<{ estado: string; id_estadia_externa: string | null }>(
@@ -810,6 +902,9 @@ export async function actualizarConsumoService(
       });
     }
     const total = lineas.reduce((sum, line) => sum + Number(line.importe), 0).toFixed(2);
+    const payment = input.forma_cobro === 'pago directo'
+      ? await resolveDirectPayment(client, ctx, input, total)
+      : null;
     await client.query(`DELETE FROM g3_servicios.detalle_consumo WHERE numero_consumo = $1`, [numeroConsumo]);
     for (const line of lineas) {
       await client.query(
@@ -823,17 +918,23 @@ export async function actualizarConsumoService(
     const updated = await client.query(
       `UPDATE g3_servicios.consumo
        SET forma_cobro = $2, id_cuenta_cobro_externa = $3,
-           id_paquete_externo = $4, importe_total = $5::numeric(12,2)
+           id_paquete_externo = $4, importe_total = $5::numeric(12,2),
+           medio_pago_directo = $6, id_turno_caja_externo = $7,
+           referencia_pago = $8, monto_recibido = $9::numeric(12,2), vuelto = $10::numeric(12,2)
        WHERE numero_consumo = $1
        RETURNING numero_consumo, estado, forma_cobro, importe_total::text AS importe_total`,
-      [numeroConsumo, input.forma_cobro, input.id_cuenta_cobro_externa ?? null, input.id_paquete_externo ?? null, total]
+      [
+        numeroConsumo, input.forma_cobro, input.id_cuenta_cobro_externa ?? null,
+        input.id_paquete_externo ?? null, total, payment?.medio ?? null, payment?.turno ?? null,
+        payment?.referencia ?? null, payment?.recibido ?? null, payment?.vuelto ?? null,
+      ]
     );
     return updated.rows[0];
   });
 }
 
 export async function confirmarConsumoService(ctx: AuthContext, numeroConsumo: string) {
-  return withTransaction(ctx, async (client) => {
+  const confirmed = await withTransaction(ctx, async (client) => {
     const conRes = await client.query<{ numero_consumo: string; estado: string }>(
       `SELECT numero_consumo, estado FROM g3_servicios.consumo WHERE numero_consumo = $1 FOR UPDATE`,
       [numeroConsumo]
@@ -886,8 +987,9 @@ export async function confirmarConsumoService(ctx: AuthContext, numeroConsumo: s
           });
         }
       }
-      // La venta ya ocurrió: se descuenta lo disponible por lotes. Cada movimiento
-      // queda ligado al consumo para poder revertir exactamente sus ingredientes.
+      // La confirmación es el límite transaccional de la venta: no se confirma un
+      // consumo que no pueda descontarse íntegramente. Así evitamos cobrar una
+      // operación que dejaría un kardex parcial o inconsistente.
       for (const componente of componentes) {
         await aplicarMovimientoStock(client, {
           id_articulo: componente.id_articulo,
@@ -897,7 +999,6 @@ export async function confirmarConsumoService(ctx: AuthContext, numeroConsumo: s
           motivo: `Confirmación consumo ${numeroConsumo}`,
           id_origen: numeroConsumo,
           modulo_origen: 'Almacén',
-          permitirParcial: true,
         });
       }
     }
@@ -919,6 +1020,20 @@ export async function confirmarConsumoService(ctx: AuthContext, numeroConsumo: s
 
     return upd.rows[0];
   });
+  try {
+    const integration = await procesarEnviosExternosService(ctx, numeroConsumo);
+    return { ...confirmed, integracion: integration };
+  } catch (error) {
+    // El consumo y el stock ya quedaron confirmados. La integración permanece
+    // pendiente y puede reintentarse sin duplicar el cobro.
+    return {
+      ...confirmed,
+      integracion: {
+        estado: 'pendiente',
+        mensaje: error instanceof Error ? error.message : 'La integración financiera quedó pendiente.',
+      },
+    };
+  }
 }
 
 export async function descartarOAnularConsumoService(
@@ -927,9 +1042,16 @@ export async function descartarOAnularConsumoService(
   accion: 'descartar' | 'anular',
   motivo: string
 ) {
-  return withTransaction(ctx, async (client) => {
-    const actualRes = await client.query<{ estado: string }>(
-      `SELECT estado FROM g3_servicios.consumo WHERE numero_consumo = $1 FOR UPDATE`,
+  const result = await withTransaction(ctx, async (client) => {
+    const actualRes = await client.query<{
+      estado: string;
+      usuario_responsable: string | null;
+      usuario_creacion: string | null;
+    }>(
+      `SELECT estado, usuario_responsable, usuario_creacion
+       FROM g3_servicios.consumo
+       WHERE numero_consumo = $1
+       FOR UPDATE`,
       [numeroConsumo]
     );
     const actual = actualRes.rows[0];
@@ -940,6 +1062,19 @@ export async function descartarOAnularConsumoService(
         `Solo puede ${accion === 'descartar' ? 'descartarse un consumo por confirmar' : 'anularse un consumo confirmado'}; el estado actual es "${actual.estado}".`,
         'M3_INVALID_CONSUMO_STATE'
       );
+    }
+    if (accion === 'descartar') {
+      const autor = actual.usuario_responsable ?? actual.usuario_creacion;
+      const puedeSupervisar = ctx.roles.some((role) =>
+        ['SUPER_ADMIN', 'ADMINISTRADOR', 'ADMIN_SISTEMA', 'ADMIN_SERVICIOS', 'SUPERVISOR_SERVICIOS']
+          .includes(role.toUpperCase())
+      );
+      if (autor && autor !== ctx.authUserId && autor !== ctx.codigoUsuario && !puedeSupervisar) {
+        throw new ForbiddenError(
+          'Solo quien registró el consumo o un supervisor de servicios puede descartarlo.',
+          'M3_CONSUMO_OWNER_OR_SUPERVISOR_REQUIRED'
+        );
+      }
     }
     if (accion === 'anular') {
       const movimientos = await client.query<{
@@ -977,6 +1112,21 @@ export async function descartarOAnularConsumoService(
     const res = await client.query<{ numero_consumo: string; estado: string }>(query, [numeroConsumo, motivo]);
     return res.rows[0];
   });
+  if (accion === 'anular') {
+    try {
+      const integration = await procesarEnviosExternosService(ctx, numeroConsumo);
+      return { ...result, integracion: integration };
+    } catch (error) {
+      return {
+        ...result,
+        integracion: {
+          estado: 'pendiente',
+          mensaje: error instanceof Error ? error.message : 'La reversión financiera quedó pendiente.',
+        },
+      };
+    }
+  }
+  return result;
 }
 
 export async function getInventarioService(ctx: AuthContext, params: PaginationParams) {
@@ -999,7 +1149,7 @@ export async function getEnviosExternosService(ctx: AuthContext, params: Paginat
   return buildPaginatedResponse(rows, total, params.page, params.pageSize);
 }
 
-export async function procesarEnviosExternosService(ctx: AuthContext) {
+export async function procesarEnviosExternosService(ctx: AuthContext, idReferencia?: string) {
   if (!ctx.idUsuarioG4) {
     throw new DomainRuleError('El usuario necesita una identidad operativa en Finanzas para procesar integraciones.');
   }
@@ -1013,9 +1163,13 @@ export async function procesarEnviosExternosService(ctx: AuthContext) {
       `SELECT id_envio, tipo_envio, id_referencia, numero_intento
        FROM g3_servicios.envio_externo
        WHERE estado IN ('pendiente', 'sin respuesta') AND numero_intento < 4
+         AND resuelto_manualmente = FALSE
+         AND (fecha_proximo_intento IS NULL OR fecha_proximo_intento <= CURRENT_TIMESTAMP)
+         AND ($1::varchar IS NULL OR id_referencia = $1)
        ORDER BY fecha_hora_intento ASC
        LIMIT 20
-       FOR UPDATE SKIP LOCKED`
+       FOR UPDATE SKIP LOCKED`,
+      [idReferencia ?? null]
     );
     let accepted = 0;
     let failed = 0;
@@ -1029,9 +1183,13 @@ export async function procesarEnviosExternosService(ctx: AuthContext) {
             importe_total: string;
             forma_cobro: string;
             punto_venta: string;
+            medio_pago_directo: 'EFECTIVO' | 'TARJETA' | 'TRANSFERENCIA' | 'BILLETERA_DIGITAL' | null;
+            id_turno_caja_externo: string | null;
+            referencia_pago: string | null;
           }>(
             `SELECT c.numero_consumo, c.id_cuenta_cobro_externa,
                     c.importe_total::text AS importe_total, c.forma_cobro,
+                    c.medio_pago_directo, c.id_turno_caja_externo, c.referencia_pago,
                     pv.nombre AS punto_venta
              FROM g3_servicios.consumo c
              JOIN g3_servicios.punto_venta pv ON pv.id_punto_venta = c.id_punto_venta
@@ -1069,9 +1227,51 @@ export async function procesarEnviosExternosService(ctx: AuthContext) {
                  JSON.stringify({ numero_consumo: consumption.numero_consumo, area: consumption.punto_venta })]
               );
             }
+          } else if (consumption.forma_cobro === 'pago directo') {
+            if (!consumption.medio_pago_directo || !consumption.id_turno_caja_externo) {
+              throw new DomainRuleError('El pago directo no tiene medio de pago o turno de caja.');
+            }
+            const idUsuarioG4 = ctx.idUsuarioG4;
+            if (!idUsuarioG4) {
+              throw new DomainRuleError('El usuario no está vinculado a Finanzas para registrar el pago directo.');
+            }
+            const shift = await client.query<{ id_turno_caja: string }>(
+              `SELECT id_turno_caja FROM g4_finanzas.turno_caja
+               WHERE id_turno_caja = $1
+                 AND id_sede = NULLIF(current_setting('app.sede_id', true), '')`,
+              [consumption.id_turno_caja_externo]
+            );
+            if (!shift.rows[0]) throw new DomainRuleError('El turno de caja del pago directo no existe en la sede actual.');
+
+            await client.query(
+              `INSERT INTO g4_finanzas.consumo
+                 (id_cuenta, id_usuario, numero_consumo_origen, concepto, importe, area)
+               VALUES (NULL, $1, $2, $3, $4::numeric(12,2), $5)
+               ON CONFLICT DO NOTHING`,
+              [idUsuarioG4, consumption.numero_consumo, `Venta directa ${consumption.numero_consumo}`,
+               consumption.importe_total, consumption.punto_venta]
+            );
+            const directPayment = await client.query<{ id_cobro: string }>(
+              `INSERT INTO g4_finanzas.cobro
+                 (id_cuenta, id_turno_caja, id_usuario, monto, medio_pago, numero_consumo_origen, referencia_pago)
+               VALUES (NULL, $1, $2, $3::numeric(12,2), $4, $5, $6)
+               ON CONFLICT DO NOTHING
+               RETURNING id_cobro`,
+              [consumption.id_turno_caja_externo, idUsuarioG4, consumption.importe_total,
+               consumption.medio_pago_directo, consumption.numero_consumo, consumption.referencia_pago]
+            );
+            if (directPayment.rows[0]) {
+              await registerPaymentAnomaly(client, {
+                idCobro: directPayment.rows[0].id_cobro,
+                idUsuario: idUsuarioG4,
+                idCuenta: null,
+                idTurnoCaja: consumption.id_turno_caja_externo,
+                monto: Number(consumption.importe_total),
+              });
+            }
           }
         } else if (envio.tipo_envio === 'anulación de consumo') {
-          const financial = await client.query<{ id_consumo: string; id_cuenta: string; importe: string; estado: string }>(
+          const financial = await client.query<{ id_consumo: string; id_cuenta: string | null; importe: string; estado: string }>(
             `SELECT id_consumo, id_cuenta, importe::text AS importe, estado
              FROM g4_finanzas.consumo WHERE numero_consumo_origen = $1 FOR UPDATE`,
             [envio.id_referencia]
@@ -1079,30 +1279,40 @@ export async function procesarEnviosExternosService(ctx: AuthContext) {
           const row = financial.rows[0];
           if (row && row.estado !== 'ANULADO') {
             await client.query(`UPDATE g4_finanzas.consumo SET estado = 'ANULADO' WHERE id_consumo = $1`, [row.id_consumo]);
-            await client.query(
-              `UPDATE g4_finanzas.cuenta SET saldo_pendiente = GREATEST(0, saldo_pendiente - $2::numeric(12,2)) WHERE id_cuenta = $1`,
-              [row.id_cuenta, row.importe]
-            );
-            await client.query(
-              `INSERT INTO g4_finanzas.historial_cuenta
-                 (id_cuenta, id_usuario, tipo_movimiento, importe, motivo, detalle)
-               VALUES ($1, $2, 'ACTUALIZACION', $3::numeric(12,2), 'Anulación desde M3', $4::jsonb)`,
-              [row.id_cuenta, ctx.idUsuarioG4, row.importe, JSON.stringify({ numero_consumo: envio.id_referencia })]
-            );
+            if (row.id_cuenta) {
+              await client.query(
+                `UPDATE g4_finanzas.cuenta SET saldo_pendiente = GREATEST(0, saldo_pendiente - $2::numeric(12,2)) WHERE id_cuenta = $1`,
+                [row.id_cuenta, row.importe]
+              );
+              await client.query(
+                `INSERT INTO g4_finanzas.historial_cuenta
+                   (id_cuenta, id_usuario, tipo_movimiento, importe, motivo, detalle)
+                 VALUES ($1, $2, 'ACTUALIZACION', $3::numeric(12,2), 'Anulación desde M3', $4::jsonb)`,
+                [row.id_cuenta, ctx.idUsuarioG4, row.importe, JSON.stringify({ numero_consumo: envio.id_referencia })]
+              );
+            } else {
+              await client.query(
+                `UPDATE g4_finanzas.cobro SET estado = 'ANULADO'
+                 WHERE numero_consumo_origen = $1 AND estado <> 'ANULADO'`,
+                [envio.id_referencia]
+              );
+            }
           }
         } else if (envio.tipo_envio === 'costo de compra') {
           const receipt = await client.query<{
             proveedor: string;
             total: string;
+            comprobante_sustento: string;
           }>(
             `SELECT p.razon_social AS proveedor,
-                    COALESCE(SUM(dr.cantidad_aceptada * dr.costo_unitario), 0)::text AS total
+                    COALESCE(SUM(dr.cantidad_aceptada * dr.costo_unitario), 0)::text AS total,
+                    COALESCE(NULLIF(rc.numero_guia_factura, ''), rc.id_recepcion::text) AS comprobante_sustento
              FROM g3_servicios.recepcion_compra rc
              JOIN g3_servicios.orden_compra oc ON oc.numero_orden = rc.numero_orden
              JOIN g3_servicios.proveedor p ON p.id_proveedor = oc.id_proveedor
              JOIN g3_servicios.detalle_recepcion dr ON dr.id_recepcion = rc.id_recepcion
              WHERE rc.id_recepcion = $1 AND rc.estado <> 'anulada'
-             GROUP BY p.razon_social`,
+             GROUP BY p.razon_social, rc.numero_guia_factura, rc.id_recepcion`,
             [envio.id_referencia]
           );
           if (!receipt.rows[0]) throw new DomainRuleError('La recepción de compra no existe o está anulada.');
@@ -1111,28 +1321,37 @@ export async function procesarEnviosExternosService(ctx: AuthContext) {
              WHERE estado = TRUE ORDER BY (LOWER(nombre) LIKE '%almac%') DESC, id_centro_costo LIMIT 1`
           );
           if (!center.rows[0]) throw new DomainRuleError('No existe un centro de costo activo para registrar la compra.');
-          const exists = await client.query(`SELECT 1 FROM g4_finanzas.gasto WHERE comprobante_sustento = $1 LIMIT 1`, [envio.id_referencia]);
+          const exists = await client.query(
+            `SELECT 1 FROM g4_finanzas.gasto
+             WHERE modulo_origen = 'M3' AND id_referencia_origen = $1 LIMIT 1`,
+            [envio.id_referencia]
+          );
           if (!exists.rows[0]) {
             await client.query(
               `INSERT INTO g4_finanzas.gasto
-                 (id_usuario, id_centro_costo, categoria, proveedor, concepto, monto, comprobante_sustento, estado)
-               VALUES ($1, $2, 'Compra de almacén', $3, $4, $5::numeric(12,2), $6, 'PENDIENTE')`,
+                 (id_usuario, id_centro_costo, categoria, proveedor, concepto, monto,
+                  comprobante_sustento, estado, modulo_origen, id_referencia_origen)
+               VALUES ($1, $2, 'Compra de almacén', $3, $4, $5::numeric(12,2), $6, 'PENDIENTE', 'M3', $7)`,
               [ctx.idUsuarioG4, center.rows[0].id_centro_costo, receipt.rows[0].proveedor,
-               `Recepción de compra ${envio.id_referencia}`, receipt.rows[0].total, envio.id_referencia]
+               `Recepción de compra ${envio.id_referencia}`, receipt.rows[0].total,
+               receipt.rows[0].comprobante_sustento, envio.id_referencia]
             );
           }
         } else if (envio.tipo_envio === 'anulación de compra') {
           await client.query(
             `UPDATE g4_finanzas.gasto
-             SET estado = 'RECHAZADO', id_usuario_aprobador = $2, fecha_aprobacion = CURRENT_TIMESTAMP
-             WHERE comprobante_sustento = $1 AND estado = 'PENDIENTE'`,
+             SET estado = 'RECHAZADO', id_usuario_aprobador = $2,
+                 fecha_aprobacion = CURRENT_TIMESTAMP, fecha_decision = CURRENT_TIMESTAMP,
+                 motivo_decision = 'Recepción de compra anulada en Almacén'
+             WHERE modulo_origen = 'M3' AND id_referencia_origen = $1 AND estado = 'PENDIENTE'`,
             [envio.id_referencia, ctx.idUsuarioG4]
           );
         }
         await client.query(
           `UPDATE g3_servicios.envio_externo
            SET estado = 'aceptado', numero_intento = numero_intento + 1,
-               fecha_hora_intento = CURRENT_TIMESTAMP, motivo_rechazo = NULL
+               fecha_hora_intento = CURRENT_TIMESTAMP, motivo_rechazo = NULL,
+               fecha_proximo_intento = NULL
            WHERE id_envio = $1`,
           [envio.id_envio]
         );
@@ -1146,7 +1365,9 @@ export async function procesarEnviosExternosService(ctx: AuthContext) {
         await client.query(
           `UPDATE g3_servicios.envio_externo
            SET estado = $2, numero_intento = $3, fecha_hora_intento = CURRENT_TIMESTAMP,
-               motivo_rechazo = $4
+               motivo_rechazo = $4,
+               fecha_proximo_intento = CASE WHEN $2 = 'rechazado' THEN NULL
+                 ELSE CURRENT_TIMESTAMP + make_interval(mins => LEAST(60, POWER(2, $3)::int)) END
            WHERE id_envio = $1`,
           [envio.id_envio, final ? 'rechazado' : 'sin respuesta', nextAttempt, detail.slice(0, 500)]
         );
@@ -1155,6 +1376,54 @@ export async function procesarEnviosExternosService(ctx: AuthContext) {
       }
     }
     return { procesados: pending.rows.length, aceptados: accepted, fallidos: failed };
+  });
+}
+
+export async function reintentarEnvioExternoService(
+  ctx: AuthContext,
+  idEnvio: string,
+  motivo: string
+) {
+  const reference = await withTransaction(ctx, async (client) => {
+    const current = await client.query<{ id_referencia: string; estado: string }>(
+      `SELECT id_referencia, estado FROM g3_servicios.envio_externo
+       WHERE id_envio = $1 FOR UPDATE`,
+      [idEnvio]
+    );
+    if (!current.rows[0]) throw new NotFoundError('Integración no encontrada.');
+    if (current.rows[0].estado === 'aceptado') {
+      throw new ConflictError('La integración ya fue aceptada y no requiere reintento.');
+    }
+    await client.query(
+      `UPDATE g3_servicios.envio_externo
+       SET estado = 'pendiente', numero_intento = 0, fecha_proximo_intento = CURRENT_TIMESTAMP,
+           motivo_rechazo = $2, resuelto_manualmente = FALSE,
+           resolucion = NULL, fecha_resolucion = NULL
+       WHERE id_envio = $1`,
+      [idEnvio, `Reintento autorizado: ${motivo.trim()}`]
+    );
+    return current.rows[0].id_referencia;
+  });
+  return procesarEnviosExternosService(ctx, reference);
+}
+
+export async function resolverEnvioExternoService(
+  ctx: AuthContext,
+  idEnvio: string,
+  resolucion: string
+) {
+  return withTransaction(ctx, async (client) => {
+    const result = await client.query(
+      `UPDATE g3_servicios.envio_externo
+       SET estado = 'aceptado', resuelto_manualmente = TRUE, resolucion = $2,
+           fecha_resolucion = CURRENT_TIMESTAMP, fecha_proximo_intento = NULL,
+           motivo_rechazo = COALESCE(motivo_rechazo, 'Resuelto manualmente')
+       WHERE id_envio = $1 AND estado <> 'aceptado'
+       RETURNING id_envio, estado, resuelto_manualmente, resolucion, fecha_resolucion::text AS fecha_resolucion`,
+      [idEnvio, resolucion.trim()]
+    );
+    if (!result.rows[0]) throw new ConflictError('La integración no existe o ya fue aceptada.');
+    return result.rows[0];
   });
 }
 
@@ -1170,7 +1439,7 @@ export async function getReporteOperacionalService(
       [fromDate ?? null, toDate ?? null]
     );
     const { desde, hasta } = dates.rows[0];
-    const [summary, sales, demand, waste, recommendations] = await Promise.all([
+    const [summary, sales, demand, waste, recommendations, payments, purchases, criticalStock, integrations] = await Promise.all([
       client.query(
         `SELECT COUNT(*)::int AS consumos,
                 COALESCE(SUM(importe_total), 0)::text AS ventas,
@@ -1223,7 +1492,53 @@ export async function getReporteOperacionalService(
          ORDER BY rg.tipo, rg.estado`,
         [desde, hasta]
       ),
+      client.query(
+        `SELECT c.forma_cobro, COALESCE(c.medio_pago_directo, 'NO_APLICA') AS medio_pago,
+                COUNT(*)::int AS operaciones, COALESCE(SUM(c.importe_total), 0)::text AS total
+         FROM g3_servicios.consumo c
+         WHERE c.estado = 'confirmado'
+           AND c.fecha_hora_confirmacion::date BETWEEN $1::date AND $2::date
+         GROUP BY c.forma_cobro, COALESCE(c.medio_pago_directo, 'NO_APLICA')
+         ORDER BY SUM(c.importe_total) DESC`,
+        [desde, hasta]
+      ),
+      client.query(
+        `SELECT p.razon_social AS proveedor, COUNT(DISTINCT rc.id_recepcion)::int AS recepciones,
+                COALESCE(SUM(dr.cantidad_aceptada * dr.costo_unitario), 0)::text AS total
+         FROM g3_servicios.recepcion_compra rc
+         JOIN g3_servicios.orden_compra oc ON oc.numero_orden = rc.numero_orden
+         JOIN g3_servicios.proveedor p ON p.id_proveedor = oc.id_proveedor
+         JOIN g3_servicios.detalle_recepcion dr ON dr.id_recepcion = rc.id_recepcion
+         WHERE rc.estado <> 'anulada' AND rc.fecha_hora::date BETWEEN $1::date AND $2::date
+         GROUP BY p.id_proveedor, p.razon_social
+         ORDER BY SUM(dr.cantidad_aceptada * dr.costo_unitario) DESC`,
+        [desde, hasta]
+      ),
+      client.query(
+        `SELECT aa.id_articulo, aa.nombre, um.simbolo AS unidad,
+                aa.stock_minimo::text AS stock_minimo,
+                COALESCE(SUM(la.cantidad_disponible), 0)::text AS stock_actual
+         FROM g3_servicios.articulo_almacen aa
+         JOIN g3_servicios.unidad_medida um ON um.id_unidad_medida = aa.id_unidad_medida
+         LEFT JOIN g3_servicios.lote_articulo la ON la.id_articulo = aa.id_articulo
+         WHERE aa.estado = 'activo'
+         GROUP BY aa.id_articulo, aa.nombre, um.simbolo, aa.stock_minimo
+         HAVING COALESCE(SUM(la.cantidad_disponible), 0) <= aa.stock_minimo
+         ORDER BY (aa.stock_minimo - COALESCE(SUM(la.cantidad_disponible), 0)) DESC, aa.nombre
+         LIMIT 20`
+      ),
+      client.query(
+        `SELECT ee.estado, COUNT(*)::int AS cantidad, COALESCE(SUM(ee.numero_intento), 0)::int AS intentos
+         FROM g3_servicios.envio_externo ee
+         WHERE ee.fecha_creacion::date BETWEEN $1::date AND $2::date
+         GROUP BY ee.estado ORDER BY ee.estado`,
+        [desde, hasta]
+      ),
     ]);
+    const comprasTotal = purchases.rows.reduce((sum, row) => sum + Number(row.total || 0), 0);
+    const integracionesPendientes = integrations.rows
+      .filter((row) => ['pendiente', 'sin respuesta', 'rechazado'].includes(String(row.estado)))
+      .reduce((sum, row) => sum + Number(row.cantidad || 0), 0);
     return {
       periodo: { desde, hasta },
       resumen: summary.rows[0],
@@ -1231,7 +1546,130 @@ export async function getReporteOperacionalService(
       demanda: demand.rows,
       mermas: waste.rows,
       recomendaciones: recommendations.rows,
+      cobros: payments.rows,
+      compras: purchases.rows,
+      inventario_critico: criticalStock.rows,
+      integraciones: integrations.rows,
+      indicadores: {
+        compras: comprasTotal.toFixed(2),
+        articulos_criticos: criticalStock.rows.length,
+        integraciones_pendientes: integracionesPendientes,
+      },
     };
+  }, ctx);
+}
+
+function csvValue(value: unknown): string {
+  const text = String(value ?? '');
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+export async function exportarReporteOperacionalService(
+  ctx: AuthContext,
+  input: { formato: 'CSV' | 'PDF'; fecha_desde: string; fecha_hasta: string }
+) {
+  const report = await getReporteOperacionalService(ctx, input.fecha_desde, input.fecha_hasta);
+  const fileName = `reporte-operacional-${ctx.sedeId}-${input.fecha_desde}-${input.fecha_hasta}.${input.formato.toLowerCase()}`;
+  let content: Buffer;
+  if (input.formato === 'CSV') {
+    const rows: unknown[][] = [
+      ['REPORTE OPERACIONAL M3'],
+      ['Sede', ctx.sedeId],
+      ['Periodo', input.fecha_desde, input.fecha_hasta],
+      ['Generado por', ctx.codigoUsuario],
+      [],
+      ['RESUMEN'],
+      ['Ventas', report.resumen?.ventas ?? 0],
+      ['Operaciones', report.resumen?.consumos ?? 0],
+      ['Estadías atendidas', report.resumen?.estadias_atendidas ?? 0],
+      [],
+      ['VENTAS POR PUNTO DE VENTA'],
+      ['Punto de venta', 'Operaciones', 'Total'],
+      ...(report.ventas as Array<Record<string, unknown>>).map((row) => [row.nombre, row.operaciones, row.total]),
+      [],
+      ['DEMANDA'],
+      ['Ítem', 'Cantidad', 'Importe'],
+      ...(report.demanda as Array<Record<string, unknown>>).map((row) => [row.nombre, row.cantidad, row.importe]),
+      [],
+      ['MERMAS Y PÉRDIDAS'],
+      ['Artículo', 'Tipo', 'Cantidad', 'Costo'],
+      ...(report.mermas as Array<Record<string, unknown>>).map((row) => [row.articulo, row.tipo_movimiento, row.cantidad, row.costo]),
+      [],
+      ['COMPRAS RECIBIDAS'],
+      ['Proveedor', 'Recepciones', 'Total'],
+      ...(report.compras as Array<Record<string, unknown>>).map((row) => [row.proveedor, row.recepciones, row.total]),
+      [],
+      ['INTEGRACIONES'],
+      ['Estado', 'Cantidad', 'Intentos'],
+      ...(report.integraciones as Array<Record<string, unknown>>).map((row) => [row.estado, row.cantidad, row.intentos]),
+    ];
+    content = Buffer.from(`\uFEFF${rows.map((row) => row.map(csvValue).join(',')).join('\r\n')}`, 'utf8');
+  } else {
+    const lines = [
+      `Sede: ${ctx.sedeId}`,
+      `Periodo: ${input.fecha_desde} al ${input.fecha_hasta}`,
+      `Generado por: ${ctx.codigoUsuario}`,
+      '',
+      `Ventas confirmadas: S/ ${Number(report.resumen?.ventas || 0).toFixed(2)}`,
+      `Operaciones: ${Number(report.resumen?.consumos || 0)}`,
+      `Estadías atendidas: ${Number(report.resumen?.estadias_atendidas || 0)}`,
+      `Compras recibidas: S/ ${Number(report.indicadores?.compras || 0).toFixed(2)}`,
+      `Artículos críticos: ${Number(report.indicadores?.articulos_criticos || 0)}`,
+      `Integraciones pendientes: ${Number(report.indicadores?.integraciones_pendientes || 0)}`,
+      '',
+      'VENTAS POR PUNTO DE VENTA',
+      ...(report.ventas as Array<Record<string, unknown>>).map((row) =>
+        `${row.nombre}: ${row.operaciones} operaciones | S/ ${Number(row.total || 0).toFixed(2)}`
+      ),
+      '',
+      'DEMANDA',
+      ...(report.demanda as Array<Record<string, unknown>>).map((row) =>
+        `${row.nombre}: ${Number(row.cantidad || 0)} unidades | S/ ${Number(row.importe || 0).toFixed(2)}`
+      ),
+      '',
+      'MERMAS Y PÉRDIDAS',
+      ...(report.mermas as Array<Record<string, unknown>>).map((row) =>
+        `${row.articulo}: ${row.tipo_movimiento} | ${row.cantidad} | S/ ${Number(row.costo || 0).toFixed(2)}`
+      ),
+    ];
+    content = createTextPdf('REPORTE OPERACIONAL M3', lines);
+  }
+  const hash = crypto.createHash('sha256').update(content).digest('hex');
+  const saved = await withTransaction(ctx, async (client) => {
+    const result = await client.query<{ id_reporte: string; fecha_hora: string }>(
+      `INSERT INTO g3_servicios.reporte_generado (
+         tipo, formato, fecha_desde, fecha_hasta, nombre_archivo, hash_archivo
+       ) VALUES ('OPERACIONAL', $1, $2::date, $3::date, $4, $5)
+       RETURNING id_reporte, fecha_hora::text AS fecha_hora`,
+      [input.formato, input.fecha_desde, input.fecha_hasta, fileName, hash]
+    );
+    return result.rows[0];
+  });
+  return {
+    ...saved,
+    nombre_archivo: fileName,
+    formato: input.formato,
+    content_type: input.formato === 'PDF' ? 'application/pdf' : 'text/csv;charset=utf-8',
+    contenido_base64: content.toString('base64'),
+    hash_archivo: hash,
+  };
+}
+
+export async function getReportesGeneradosService(ctx: AuthContext, params: PaginationParams) {
+  return withReadOnlyClient(async (client) => {
+    const count = await client.query<{ total: string }>(
+      `SELECT COUNT(*)::text AS total FROM g3_servicios.reporte_generado`
+    );
+    const rows = await client.query(
+      `SELECT id_reporte, tipo, formato, fecha_desde::text AS fecha_desde,
+              fecha_hasta::text AS fecha_hasta, nombre_archivo, hash_archivo,
+              usuario_generacion, fecha_hora::text AS fecha_hora
+       FROM g3_servicios.reporte_generado
+       ORDER BY fecha_hora DESC
+       LIMIT $1 OFFSET $2`,
+      [params.pageSize, (params.page - 1) * params.pageSize]
+    );
+    return buildPaginatedResponse(rows.rows, Number(count.rows[0]?.total ?? 0), params.page, params.pageSize);
   }, ctx);
 }
 
@@ -1252,6 +1690,127 @@ export async function registrarMovimientoInventarioService(
 ) {
   // El stock es la suma de los lotes: el movimiento y los lotes se actualizan juntos (ver gestion/stock.ts).
   return withTransaction(ctx, (client) => aplicarMovimientoStock(client, input));
+}
+
+export async function transferirInventarioService(
+  ctx: AuthContext,
+  input: {
+    id_articulo: string;
+    id_almacen_origen: string;
+    id_almacen_destino: string;
+    cantidad: number;
+    motivo: string;
+  }
+) {
+  return withTransaction(ctx, async (client) => {
+    if (input.id_almacen_origen === input.id_almacen_destino) {
+      throw new DomainRuleError('Los almacenes de origen y destino deben ser diferentes.');
+    }
+    const warehouses = await client.query<{ id_almacen: string }>(
+      `SELECT id_almacen FROM g3_servicios.almacen
+       WHERE id_almacen = ANY($1::varchar[]) AND estado = 'activo' FOR UPDATE`,
+      [[input.id_almacen_origen, input.id_almacen_destino]]
+    );
+    if (warehouses.rows.length !== 2) {
+      throw new DomainRuleError('El almacén de origen o destino no existe o está inactivo.');
+    }
+    const article = await client.query<{ nombre: string }>(
+      `SELECT nombre FROM g3_servicios.articulo_almacen
+       WHERE id_articulo = $1 AND estado = 'activo' FOR UPDATE`,
+      [input.id_articulo]
+    );
+    if (!article.rows[0]) throw new NotFoundError('Artículo de almacén no encontrado o inactivo.');
+
+    const lots = await client.query<{
+      id_lote: string;
+      cantidad: string;
+      costo: string;
+      vencimiento: string | null;
+    }>(
+      `SELECT id_lote, cantidad_disponible::text AS cantidad,
+              costo_unitario::text AS costo, fecha_vencimiento::text AS vencimiento
+       FROM g3_servicios.lote_articulo
+       WHERE id_articulo = $1 AND id_almacen = $2 AND cantidad_disponible > 0
+       ORDER BY fecha_vencimiento ASC NULLS LAST, fecha_creacion ASC, id_lote ASC
+       FOR UPDATE`,
+      [input.id_articulo, input.id_almacen_origen]
+    );
+    const available = lots.rows.reduce((sum, lot) => sum + Number(lot.cantidad), 0);
+    if (available + 1e-9 < input.cantidad) {
+      throw new DomainRuleError(
+        `Stock insuficiente en el almacén de origen: se requieren ${input.cantidad} y hay ${available}.`
+      );
+    }
+    const totalStock = await client.query<{ total: string }>(
+      `SELECT COALESCE(SUM(cantidad_disponible), 0)::text AS total
+       FROM g3_servicios.lote_articulo WHERE id_articulo = $1`,
+      [input.id_articulo]
+    );
+    let globalBalance = Number(totalStock.rows[0].total);
+    const transferId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO g3_servicios.transferencia_almacen (
+         id_transferencia, id_articulo, id_almacen_origen, id_almacen_destino, cantidad, motivo
+       ) VALUES ($1, $2, $3, $4, $5::numeric(14,3), $6)`,
+      [transferId, input.id_articulo, input.id_almacen_origen, input.id_almacen_destino,
+       input.cantidad, input.motivo.trim()]
+    );
+
+    let remaining = input.cantidad;
+    for (const lot of lots.rows) {
+      if (remaining <= 1e-9) break;
+      const moved = Math.min(remaining, Number(lot.cantidad));
+      const destinationLot = crypto.randomUUID();
+      await client.query(
+        `UPDATE g3_servicios.lote_articulo
+         SET cantidad_disponible = cantidad_disponible - $2::numeric(14,3)
+         WHERE id_lote = $1`,
+        [lot.id_lote, moved]
+      );
+      globalBalance -= moved;
+      await client.query(
+        `INSERT INTO g3_servicios.movimiento_inventario (
+           id_movimiento, id_articulo, id_lote, tipo_movimiento, cantidad, signo,
+           fecha_hora, saldo_posterior, motivo, id_origen, modulo_origen, costo_unitario
+         ) VALUES ($1, $2, $3, 'Transferencia salida', $4, 'salida', CURRENT_TIMESTAMP,
+                   $5, $6, $7, 'Almacén', $8::numeric(12,4))`,
+        [crypto.randomUUID(), input.id_articulo, lot.id_lote, moved, globalBalance,
+         input.motivo.trim(), transferId, lot.costo]
+      );
+      await client.query(
+        `INSERT INTO g3_servicios.lote_articulo (
+           id_lote, id_articulo, id_almacen, fecha_vencimiento, cantidad_disponible, costo_unitario
+         ) VALUES ($1, $2, $3, $4::date, $5::numeric(14,3), $6::numeric(12,4))`,
+        [destinationLot, input.id_articulo, input.id_almacen_destino, lot.vencimiento, moved, lot.costo]
+      );
+      globalBalance += moved;
+      await client.query(
+        `INSERT INTO g3_servicios.movimiento_inventario (
+           id_movimiento, id_articulo, id_lote, tipo_movimiento, cantidad, signo,
+           fecha_hora, saldo_posterior, motivo, id_origen, modulo_origen, costo_unitario
+         ) VALUES ($1, $2, $3, 'Transferencia entrada', $4, 'entrada', CURRENT_TIMESTAMP,
+                   $5, $6, $7, 'Almacén', $8::numeric(12,4))`,
+        [crypto.randomUUID(), input.id_articulo, destinationLot, moved, globalBalance,
+         input.motivo.trim(), transferId, lot.costo]
+      );
+      await client.query(
+        `INSERT INTO g3_servicios.detalle_transferencia_almacen (
+           id_transferencia, id_lote_origen, id_lote_destino, cantidad, costo_unitario, fecha_vencimiento
+         ) VALUES ($1, $2, $3, $4::numeric(14,3), $5::numeric(12,4), $6::date)`,
+        [transferId, lot.id_lote, destinationLot, moved, lot.costo, lot.vencimiento]
+      );
+      remaining -= moved;
+    }
+    return {
+      id_transferencia: transferId,
+      id_articulo: input.id_articulo,
+      articulo: article.rows[0].nombre,
+      cantidad: input.cantidad.toFixed(3),
+      id_almacen_origen: input.id_almacen_origen,
+      id_almacen_destino: input.id_almacen_destino,
+      estado: 'completada',
+    };
+  });
 }
 
 export async function anularMovimientoInventarioService(
@@ -1285,6 +1844,9 @@ export async function anularMovimientoInventarioService(
     }
     if (/^Anulación /i.test(movement.tipo_movimiento)) {
       throw new DomainRuleError('No se puede anular un movimiento de reversión.');
+    }
+    if (/^Transferencia /i.test(movement.tipo_movimiento)) {
+      throw new DomainRuleError('Una transferencia no puede anularse por una sola línea; registra una transferencia inversa.');
     }
     const reversal = await aplicarMovimientoStock(client, {
       id_articulo: movement.id_articulo,
@@ -1459,30 +2021,11 @@ export async function decidirOrdenCompraService(
 }
 
 export async function enviarOrdenCompraService(ctx: AuthContext, numeroOrden: string, medioEnvio: string) {
-  return withTransaction(ctx, async (client) => {
-    const actual = await client.query<{ estado: string }>(
-      `SELECT estado FROM g3_servicios.orden_compra WHERE numero_orden = $1 FOR UPDATE`,
-      [numeroOrden]
-    );
-    if (!actual.rows[0]) throw new NotFoundError('Orden de compra no encontrada.');
-    if (actual.rows[0].estado === 'enviada') {
-      return { numero_orden: numeroOrden, estado: 'enviada' };
-    }
-    if (actual.rows[0].estado !== 'aprobada') {
-      throw new ConflictError(
-        `Solo puede enviarse una orden aprobada; el estado actual es "${actual.rows[0].estado}".`,
-        'M3_INVALID_PURCHASE_ORDER_STATE'
-      );
-    }
-    const res = await client.query<{ numero_orden: string; estado: string }>(
-      `UPDATE g3_servicios.orden_compra
-       SET estado = 'enviada', medio_envio = $2, fecha_hora_envio = CURRENT_TIMESTAMP, resultado_envio = 'enviada'
-       WHERE numero_orden = $1
-       RETURNING numero_orden, estado`,
-      [numeroOrden, medioEnvio]
-    );
-    return res.rows[0];
-  });
+  return deliverPurchaseOrderService(
+    ctx,
+    numeroOrden,
+    medioEnvio as 'correo electrónico' | 'portal de proveedor'
+  );
 }
 
 export async function recibirOrdenCompraService(
@@ -1500,7 +2043,7 @@ export async function recibirOrdenCompraService(
     }>;
   }
 ) {
-  return withTransaction(ctx, async (client) => {
+  const result = await withTransaction(ctx, async (client) => {
     const ocRes = await client.query<{ estado: string }>(
       `SELECT estado FROM g3_servicios.orden_compra WHERE numero_orden = $1 FOR UPDATE`,
       [numeroOrden]
@@ -1623,6 +2166,17 @@ export async function recibirOrdenCompraService(
 
     return { id_recepcion: idRecepcion, numero_orden: numeroOrden, estado: nextEstado };
   });
+  try {
+    return { ...result, integracion: await procesarEnviosExternosService(ctx, result.id_recepcion) };
+  } catch (error) {
+    return {
+      ...result,
+      integracion: {
+        estado: 'pendiente',
+        mensaje: error instanceof Error ? error.message : 'El costo de compra quedó pendiente de integración.',
+      },
+    };
+  }
 }
 
 export async function anularRecepcionCompraService(
@@ -1631,7 +2185,7 @@ export async function anularRecepcionCompraService(
   idRecepcion: string,
   motivo: string
 ) {
-  return withTransaction(ctx, async (client) => {
+  const result = await withTransaction(ctx, async (client) => {
     const receiptRes = await client.query<{ estado: string }>(
       `SELECT estado FROM g3_servicios.recepcion_compra
        WHERE id_recepcion = $1 AND numero_orden = $2
@@ -1692,4 +2246,15 @@ export async function anularRecepcionCompraService(
     );
     return { id_recepcion: idRecepcion, numero_orden: numeroOrden, estado: 'anulada', estado_orden: nextOrderState };
   });
+  try {
+    return { ...result, integracion: await procesarEnviosExternosService(ctx, idRecepcion) };
+  } catch (error) {
+    return {
+      ...result,
+      integracion: {
+        estado: 'pendiente',
+        mensaje: error instanceof Error ? error.message : 'La anulación de compra quedó pendiente de integración.',
+      },
+    };
+  }
 }

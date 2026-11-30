@@ -269,6 +269,22 @@ export async function procesarEnviosExternos(req: Request, res: Response, next: 
   }
 }
 
+export async function reintentarEnvioExterno(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json({ data: await service.reintentarEnvioExternoService(
+      req.authContext!, String(req.params.id), req.body.motivo
+    ) });
+  } catch (err) { next(err); }
+}
+
+export async function resolverEnvioExterno(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json({ data: await service.resolverEnvioExternoService(
+      req.authContext!, String(req.params.id), req.body.resolucion
+    ) });
+  } catch (err) { next(err); }
+}
+
 export async function reporteOperacional(req: Request, res: Response, next: NextFunction) {
   try {
     res.json({ data: await service.getReporteOperacionalService(
@@ -288,6 +304,26 @@ export async function registrarMovimientoInventario(req: Request, res: Response,
   } catch (err) {
     next(err);
   }
+}
+
+export async function transferirInventario(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await service.transferirInventarioService(req.authContext!, req.body);
+    res.status(201).json({ data: result });
+  } catch (err) { next(err); }
+}
+
+export async function exportarReporteOperacional(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.status(201).json({ data: await service.exportarReporteOperacionalService(req.authContext!, req.body) });
+  } catch (err) { next(err); }
+}
+
+export async function listReportesGenerados(req: Request, res: Response, next: NextFunction) {
+  try {
+    const params = parsePagination(req.query as Record<string, unknown>);
+    res.json(await service.getReportesGeneradosService(req.authContext!, params));
+  } catch (err) { next(err); }
 }
 
 export async function anularMovimientoInventario(req: Request, res: Response, next: NextFunction) {
