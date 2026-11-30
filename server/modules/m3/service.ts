@@ -1364,10 +1364,14 @@ export async function procesarEnviosExternosService(ctx: AuthContext, idReferenc
         const detail = error instanceof Error ? error.message : 'Error de integración sin detalle';
         await client.query(
           `UPDATE g3_servicios.envio_externo
-           SET estado = $2, numero_intento = $3, fecha_hora_intento = CURRENT_TIMESTAMP,
-               motivo_rechazo = $4,
-               fecha_proximo_intento = CASE WHEN $2 = 'rechazado' THEN NULL
-                 ELSE CURRENT_TIMESTAMP + make_interval(mins => LEAST(60, POWER(2, $3)::int)) END
+           SET estado = $2::varchar, numero_intento = $3::integer,
+               fecha_hora_intento = CURRENT_TIMESTAMP,
+               motivo_rechazo = $4::varchar,
+               fecha_proximo_intento = CASE WHEN $2::varchar = 'rechazado' THEN NULL
+                 ELSE CURRENT_TIMESTAMP + make_interval(
+                   mins => LEAST(60, POWER(2::numeric, $3::numeric)::integer)
+                 )
+               END
            WHERE id_envio = $1`,
           [envio.id_envio, final ? 'rechazado' : 'sin respuesta', nextAttempt, detail.slice(0, 500)]
         );
