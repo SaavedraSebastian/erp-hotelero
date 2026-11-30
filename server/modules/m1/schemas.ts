@@ -77,6 +77,15 @@ export const checkOutBodySchema = z.object({
   observaciones: z.string().trim().max(1000).optional().nullable(),
   autorizar_saldo_pendiente: z.boolean().default(false),
   motivo_autorizacion: z.string().trim().max(500).optional().nullable(),
+  fecha_vencimiento_cxc: dateOnlySchema.optional().nullable(),
+}).superRefine((data, ctx) => {
+  if (data.autorizar_saldo_pendiente && (!data.motivo_autorizacion || data.motivo_autorizacion.trim().length < 5)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['motivo_autorizacion'],
+      message: 'El traslado a cuentas por cobrar requiere un motivo de al menos 5 caracteres.',
+    });
+  }
 });
 
 export const createWaitlistBodySchema = z

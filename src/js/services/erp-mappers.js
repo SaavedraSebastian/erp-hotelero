@@ -118,6 +118,7 @@ export function mapM2({ ordenesLimpieza = [], incidencias = [], ordenesTrabajo =
       assignedStaffId: undefined,
       reportedBy: i.origen || '',
       linkedComplaintId: optId(i.id_reclamo),
+      hasEvidence: Boolean(i.tiene_evidencia),
       createdAt: toStamp(i.fecha_hora_registro),
     });
   }
@@ -210,6 +211,37 @@ export function mapM2({ ordenesLimpieza = [], incidencias = [], ordenesTrabajo =
 export const mapInvoiceRows = (rows) => mapM4({ comprobantes: rows }).invoices;
 export const mapReceivableRows = (rows) => mapM4({ cxc: rows }).receivables;
 export const mapExpenseRows = (rows) => mapM4({ gastos: rows }).expenses;
+export const mapPaymentRows = (rows) => mapM4({ cobros: rows }).payments;
+export const mapFinancialAlertRows = (rows) => rows.map((alert) => ({
+  id: idOf(alert.id_alerta),
+  operatorId: idOf(alert.id_usuario),
+  reviewerId: idOf(alert.id_usuario_revisor),
+  accountId: idOf(alert.id_cuenta),
+  paymentId: idOf(alert.id_cobro),
+  shiftId: idOf(alert.id_turno_caja),
+  operationType: titleCase(alert.tipo_operacion || 'Operación financiera'),
+  amount: toNumber(alert.monto),
+  anomalyScore: toNumber(alert.puntaje_anomalia),
+  severity: String(alert.severidad || 'MEDIA').toUpperCase(),
+  classification: String(alert.clasificacion || 'PENDIENTE').toUpperCase(),
+  emailStatus: String(alert.estado_correo || 'SIN_ENVIO').toUpperCase(),
+  justification: alert.justificacion || '',
+  createdAt: toStamp(alert.fecha_hora),
+  reviewedAt: toStamp(alert.fecha_revision),
+}));
+export const mapFinancialProjectionRows = (rows) => rows.map((projection) => ({
+  id: idOf(projection.id_proyeccion),
+  baseId: optId(projection.id_proyeccion_base),
+  period: Number(projection.periodo) || 30,
+  type: String(projection.tipo || 'BASE').toUpperCase(),
+  estimatedAmount: toNumber(projection.monto_estimado),
+  estimatedCashFlow: toNumber(projection.flujo_caja_estimado),
+  lowerBound: toNumber(projection.limite_inferior),
+  upperBound: toNumber(projection.limite_superior),
+  assumptions: projection.supuestos || {},
+  createdAt: toStamp(projection.fecha_creacion),
+}));
+export const mapFolioRows = (rows) => mapFolios(rows);
 export const mapComandaRows = (rows) => mapM3({ comandas: rows }).posOrders;
 export const mapConsumoRows = (rows) => mapM3({ consumos: rows }).posOrders;
 export const mapPurchaseOrderRows = (rows) => mapM3({ ordenesCompra: rows }).purchaseOrders;
@@ -328,7 +360,7 @@ export function mapExtraCatalogs({ catalogo, catalogosM2 } = {}) {
 const REQUISITION_STATUS_UI = {
   pendiente: 'Solicitada',
   atendida: 'Entregada',
-  'parcialmente atendida': 'Entregada parcial',
+  'parcialmente atendida': 'Parcialmente atendida',
   'no atendida': 'No atendida',
 };
 
@@ -434,9 +466,11 @@ export function mapM3({
       roomId: '',
       roomNumber: c.numero_habitacion || '',
       guestName: c.huesped_nombre || '',
+      guestEmail: c.huesped_correo || '',
       items: orderItems,
       total: sum(orderItems, (i) => i.subtotal),
-      paymentMode: '',
+      paymentMode: c.forma_cobro_programada || '',
+      paymentMethod: c.medio_pago_directo || '',
       status: COMANDA_STATUS_UI[c.estado] ?? titleCase(c.estado),
       createdAt: toStamp(c.fecha_hora_apertura),
       createdBy: c.usuario_responsable || '',
@@ -459,6 +493,11 @@ export function mapM3({
       items: detailItems(c.detalles, 'precio_capturado'),
       total: toNumber(c.importe_total),
       paymentMode: c.forma_cobro || '',
+      paymentMethod: c.medio_pago_directo || '',
+      paymentShiftId: idOf(c.id_turno_caja_externo),
+      paymentReference: c.referencia_pago || '',
+      receivedAmount: toNumber(c.monto_recibido),
+      changeAmount: toNumber(c.vuelto),
       status: CONSUMO_STATUS_UI[c.estado] ?? titleCase(c.estado),
       createdAt: toStamp(c.fecha_hora_registro),
       createdBy: c.usuario_responsable || '',
@@ -480,7 +519,7 @@ export function mapM3({
     expires: Boolean(a.vence),
     warnDays: toNumber(a.dias_aviso_vencimiento),
     active: a.estado === 'activo',
-    supplierId: '',
+    supplierId: idOf(a.id_proveedor_preferido),
   }));
 
   const recipes = recetas.map((r) => {
@@ -516,6 +555,7 @@ export function mapM3({
     itemName: r.articulo || '',
     quantity: toNumber(r.cantidad_solicitada),
     deliveredQuantity: r.cantidad_atendida != null ? toNumber(r.cantidad_atendida) : undefined,
+    remainingQuantity: Math.max(0, toNumber(r.cantidad_solicitada) - toNumber(r.cantidad_atendida)),
     unit: r.unidad || '',
     stock: toNumber(r.stock_actual),
     status: REQUISITION_STATUS_UI[r.estado] ?? titleCase(r.estado),
@@ -634,32 +674,60 @@ export function mapFolios(cuentas = [], detalles = new Map()) {
       guestId: idOf(c.id_huesped),
       guestName: c.huesped_nombre || '',
       roomNumber: c.numero_habitacion || '',
-      status: c.estado === 'ACTIVA' ? 'Abierto' : 'Cerrado',
+      status: c.estado === 'ACTIVA' ? 'Abierto' : c.estado === 'AJUSTE' ? 'Ajuste' : 'Cerrado',
       charges,
       payments,
       totalCharges: sum(charges, (x) => x.amount),
       totalPayments: sum(payments, (x) => x.amount),
       balance: toNumber(c.saldo_pendiente),
       openedAt: toStamp(c.fecha_apertura),
+      closedAt: toStamp(c.fecha_cierre),
+      closeReason: c.motivo_cierre || '',
+      deliveryStatus: c.ultimo_envio_estado || '',
+      deliveryEmail: c.ultimo_envio_correo || '',
+      deliveredAt: toStamp(c.ultimo_envio_fecha),
+      deliveryError: c.ultimo_envio_error || '',
     };
   });
 }
 
-export function mapM4({ comprobantes = [], turnos = [], gastos = [], cxc = [], movimientosPorTurno = new Map() }) {
+export function mapM4({ comprobantes = [], cobros = [], turnos = [], gastos = [], cxc = [], movimientosPorTurno = new Map() }) {
   const invoices = comprobantes.map((c) => ({
     id: idOf(c.id_comprobante),
     type: titleCase(c.tipo),
     series: c.serie || '',
     number: idOf(c.correlativo),
     customerName: c.razon_social_cliente || '',
+    customerDocumentType: c.tipo_documento_cliente || '',
     customerDoc: c.numero_documento_cliente || '',
+    customerAddress: c.direccion_cliente || '',
+    customerEmail: c.correo_cliente || '',
     subtotal: toNumber(c.operacion_gravada),
     igv: toNumber(c.igv),
     total: toNumber(c.total),
     status: titleCase(c.estado),
     sunatStatus: c.cdr_estado || titleCase(c.estado),
+    xmlUbl: c.xml_ubl || '',
+    cdrCode: c.cdr_codigo || '',
+    cdrDescription: c.cdr_descripcion || '',
+    taxAttempts: toNumber(c.numero_intento_sunat),
+    taxSentAt: toStamp(c.fecha_envio_sunat),
+    taxLastAttemptAt: toStamp(c.fecha_ultimo_intento_sunat),
+    taxNextAttemptAt: toStamp(c.proximo_intento_sunat),
+    taxLastError: c.ultimo_error_sunat || '',
+    taxCorrectionReason: c.motivo_correccion_sunat || '',
+    taxCorrectedAt: toStamp(c.fecha_correccion_sunat),
+    taxHistory: Array.isArray(c.historial_sunat) ? c.historial_sunat : [],
+    annulmentRequested: Boolean(c.anulacion_solicitada),
+    deliveryStatus: c.ultimo_envio_estado || '',
+    deliveryEmail: c.ultimo_envio_correo || '',
+    deliveredAt: toStamp(c.ultimo_envio_fecha),
+    deliveryError: c.ultimo_envio_error || '',
     issuedAt: toStamp(c.fecha_emision),
     issuedBy: idOf(c.id_usuario),
+    referenceDocument: c.documento_referencia || '',
+    creditNoteDocument: c.nota_credito_documento || '',
+    annulReason: c.motivo_nota || c.motivo_anulacion || '',
     items: [],
   }));
 
@@ -674,6 +742,38 @@ export function mapM4({ comprobantes = [], turnos = [], gastos = [], cxc = [], m
     pendingAmount: toNumber(r.saldo_pendiente),
     status: titleCase(r.estado),
     followUpNote: r.nota_seguimiento || '',
+    followUps: (Array.isArray(r.seguimientos) ? r.seguimientos : []).map((followUp) => ({
+      id: idOf(followUp.id_seguimiento),
+      userId: idOf(followUp.id_usuario),
+      channel: titleCase(followUp.canal),
+      result: followUp.resultado || '',
+      paymentCommitment: toDate(followUp.compromiso_pago),
+      nextActionDate: toDate(followUp.proxima_gestion),
+      createdAt: toStamp(followUp.fecha_hora),
+    })),
+  }));
+
+  const payments = cobros.map((c) => ({
+    id: idOf(c.id_cobro),
+    invoiceId: optId(c.id_comprobante),
+    invoiceStatus: titleCase(c.comprobante_estado),
+    receivableId: optId(c.id_cuenta_por_cobrar),
+    accountId: optId(c.id_cuenta),
+    consumptionCode: c.numero_consumo_origen || '',
+    amount: toNumber(c.monto),
+    method: titleCase(c.medio_pago),
+    reference: c.referencia_pago || '',
+    date: toStamp(c.fecha_hora),
+    status: titleCase(c.estado),
+    annulReason: c.motivo_anulacion || '',
+    annulledAt: toStamp(c.fecha_hora_anulacion),
+    annulledBy: optId(c.id_usuario_anula),
+    guestName: c.huesped_nombre || '',
+    roomNumber: c.numero_habitacion || '',
+    concept: c.concepto || '',
+    area: c.area || '',
+    source: c.id_cuenta_por_cobrar ? 'Cobranza CxC' : c.id_cuenta ? 'Cuenta del huésped' : 'Pago directo M3',
+    receivableClient: c.cxc_cliente || '',
   }));
 
   const cashShifts = turnos.map((t) => ({
@@ -718,9 +818,15 @@ export function mapM4({ comprobantes = [], turnos = [], gastos = [], cxc = [], m
     amount: toNumber(g.monto),
     status: titleCase(g.estado),
     documentRef: g.comprobante_sustento || '',
+    createdById: idOf(g.id_usuario),
+    decidedById: idOf(g.id_usuario_aprobador),
+    decidedAt: toStamp(g.fecha_decision || g.fecha_aprobacion),
+    decisionReason: g.motivo_decision || '',
+    sourceModule: g.modulo_origen || 'MANUAL',
+    sourceReference: idOf(g.id_referencia_origen),
   }));
 
-  return { invoices, receivables, cashShifts, expenses, costCenters: [...costCenterMap.values()] };
+  return { invoices, payments, receivables, cashShifts, expenses, costCenters: [...costCenterMap.values()] };
 }
 
 // ---------------------------------------------------------------------------------------------

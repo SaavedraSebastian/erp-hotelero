@@ -1,7 +1,7 @@
 <div class="stack-md">
   <div class="alert alert-warning">
     <div>
-      <strong>Interfaz preparada para integración futura con SUNAT / OSE:</strong> Los documentos generados son comprobantes internos. El sistema <strong>no emite envío oficial ni envía CDR reales a SUNAT</strong>. Se incluye la estructura técnica UBL 2.1 lista para conectar un proveedor OSE homologado.
+      <strong>Integración tributaria controlada:</strong> solo se registrará como aceptado un CDR devuelto por el proveedor configurado mediante <code>SUNAT_API_URL</code>. Sin credenciales, el comprobante permanecerá pendiente y no se simulará su aceptación.
     </div>
   </div>
 
@@ -10,7 +10,7 @@
       <div class="card-header">
         <h2 class="card-title row-gap-sm">
           <span data-ref="queue-icon"></span>
-          <span>Cola de Preparación de Comprobantes</span>
+          <span>Cola de comprobantes electrónicos</span>
         </h2>
       </div>
       <div class="divide-list" data-ref="queue-list"></div>
@@ -20,7 +20,7 @@
       <div class="card-header">
         <h2 class="card-title row-gap-sm">
           <span data-ref="xml-icon"></span>
-          <span>Vista previa estructura XML UBL 2.1 (Borrador no emitido)</span>
+          <span>XML UBL 2.1 generado</span>
         </h2>
       </div>
       <pre class="code-pre" data-ref="xml-pre"></pre>
@@ -29,11 +29,15 @@
 </div>
 
 <template data-tpl="item-cola-sunat">
-  <button type="button" class="p-4 w-full row-between text-left" style="width: 100%; text-align: left; cursor: pointer;">
-    <div>
+  <div class="p-4 row-between gap-3">
+    <button type="button" class="text-left grow" style="text-align: left; cursor: pointer;" data-ref="preview-btn">
       <div class="text-xs font-bold text-navy" data-ref="title"></div>
       <div class="text-11 text-slate-500 mt-0.5" data-ref="subtitle"></div>
+      <div class="text-11 text-danger mt-0.5" data-ref="error"></div>
+    </button>
+    <div class="stack-xs items-end">
+      <div data-ref="status"></div>
+      <button type="button" class="btn btn-outline btn-xs hidden" data-ref="send-btn">Enviar / Reintentar</button>
     </div>
-    <div data-ref="status"></div>
-  </button>
+  </div>
 </template>

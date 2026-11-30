@@ -88,7 +88,12 @@
             <option value="Pérdida de plato">Pérdida de plato</option>
             <option value="Conteo físico +">Conteo físico: aumentar stock</option>
             <option value="Conteo físico -">Conteo físico: disminuir stock</option>
+            <option value="Transferencia entre almacenes">Transferencia entre almacenes</option>
           </select>
+        </div>
+        <div class="hidden" data-ref="destination-wrap">
+          <label class="field-label">Almacén destino</label>
+          <select class="select-control" data-ref="destination-warehouse"></select>
         </div>
         <div>
           <label class="field-label" data-ref="qty-label">Cantidad</label>
@@ -242,6 +247,96 @@
       <div class="row-wrap justify-end pt-2">
         <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
         <button type="submit" class="btn btn-primary">Guardar receta</button>
+      </div>
+    </form>
+  </template>
+  <template data-tpl="modal-pago-directo">
+    <form class="stack-md">
+      <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 row-between">
+        <span class="text-xs font-medium text-slate-600">Total a cobrar</span>
+        <span class="font-mono text-xl font-bold text-navy" data-ref="total"></span>
+      </div>
+      <div>
+        <label class="field-label">Medio de pago</label>
+        <select class="select-control" data-ref="method">
+          <option value="Efectivo">Efectivo</option>
+          <option value="Tarjeta">Tarjeta</option>
+          <option value="Transferencia">Transferencia</option>
+          <option value="Billetera digital">Yape / Plin / Billetera digital</option>
+        </select>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label class="field-label">Importe recibido (S/)</label>
+          <input type="number" min="0.01" step="0.01" class="input-control font-mono" required data-ref="received" />
+        </div>
+        <div>
+          <label class="field-label">Vuelto</label>
+          <input class="input-control font-mono" readonly data-ref="change" />
+        </div>
+      </div>
+      <div data-ref="reference-wrap" class="hidden">
+        <label class="field-label">Referencia de operación</label>
+        <input class="input-control" maxlength="100" data-ref="reference" placeholder="Código de autorización u operación" />
+      </div>
+      <p class="text-11 text-slate-500" data-ref="shift"></p>
+      <p class="text-11 text-danger hidden" data-ref="error"></p>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-teal" data-ref="confirm-btn">Confirmar cobro</button>
+      </div>
+    </form>
+  </template>
+  <template data-tpl="modal-comprobante-directo">
+    <form class="stack-md">
+      <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 row-between">
+        <div>
+          <div class="text-xs font-medium text-slate-600">Pago directo</div>
+          <div class="text-11 font-mono text-slate-500" data-ref="operation"></div>
+        </div>
+        <span class="font-mono text-lg font-bold text-navy" data-ref="total"></span>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label class="field-label">Tipo de comprobante</label>
+          <select class="select-control" data-ref="type">
+            <option value="Boleta">Boleta</option>
+            <option value="Factura">Factura</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Tipo de documento</label>
+          <select class="select-control" data-ref="document-type">
+            <option value="DNI">DNI</option>
+            <option value="CE">Carné de extranjería</option>
+            <option value="PAS">Pasaporte</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Número de documento</label>
+          <div class="row-wrap">
+            <input class="input-control font-mono flex-1" minlength="4" maxlength="20" required data-ref="document-number" />
+            <button type="button" class="btn btn-outline" data-ref="identity-lookup-btn">Consultar</button>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Cliente / Razón social</label>
+          <input class="input-control" minlength="2" maxlength="200" required data-ref="customer-name" />
+        </div>
+        <div class="col-span-2">
+          <label class="field-label">Dirección (opcional)</label>
+          <input class="input-control" maxlength="250" data-ref="address" />
+        </div>
+      </div>
+      <div class="hidden p-3 border rounded-md bg-subtle text-xs stack-xs" data-ref="identity-result"></div>
+      <label class="hidden p-3 border rounded-md bg-warning-soft text-xs" data-ref="not-found-wrap">
+        <input type="checkbox" data-ref="accept-not-found" />
+        Reconozco que el contribuyente figura como NO HABIDO y deseo continuar bajo responsabilidad del operador.
+      </label>
+      <p class="text-11 text-danger hidden" data-ref="error"></p>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-primary" data-ref="confirm-btn">Emitir comprobante</button>
       </div>
     </form>
   </template>

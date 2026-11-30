@@ -123,6 +123,298 @@ export function renderServiciosPOSModule() {
     renderContent();
   }
 
+  const escapePrintHtml = (value) => String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#039;');
+
+  function openDirectInvoiceModal(receipt, onIssued) {
+    openModal({
+      title: `Emitir comprobante · ${receipt.code}`,
+      subtitle: 'La boleta o factura quedará vinculada al pago directo e incluida en Facturación.',
+      renderBody: (close) => {
+        const form = cloneModal('modal-comprobante-directo');
+        const typeSel = getRef(form, 'type');
+        const documentTypeSel = getRef(form, 'document-type');
+        const documentNumberIn = getRef(form, 'document-number');
+        const customerNameIn = getRef(form, 'customer-name');
+        const addressIn = getRef(form, 'address');
+        const lookupBtn = getRef(form, 'identity-lookup-btn');
+        const acceptNotFound = getRef(form, 'accept-not-found');
+        const confirmBtn = getRef(form, 'confirm-btn');
+        let identityLookup = null;
+        setText(form, 'operation', receipt.code);
+        setText(form, 'total', formatCurrency(receipt.total));
+
+        const resetIdentityLookup = () => {
+          const hadLookup = Boolean(identityLookup);
+          identityLookup = null;
+          if (hadLookup) {
+            customerNameIn.value = '';
+            addressIn.value = '';
+          }
+          customerNameIn.readOnly = false;
+          addressIn.readOnly = false;
+          acceptNotFound.checked = false;
+          setVisible(form, 'identity-result', false);
+          setVisible(form, 'not-found-wrap', false);
+        };
+
+        const syncLookupAvailability = () => {
+          const requiresLookup = ['RUC', 'DNI'].includes(documentTypeSel.value);
+          lookupBtn.classList.toggle('hidden', !requiresLookup);
+          resetIdentityLookup();
+        };
+
+        const syncDocumentTypes = () => {
+          const factura = typeSel.value === 'Factura';
+          mount(documentTypeSel, ...(factura
+            ? [h('option', { value: 'RUC' }, 'RUC')]
+            : [
+                h('option', { value: 'DNI' }, 'DNI'),
+                h('option', { value: 'CE' }, 'Carné de extranjería'),
+                h('option', { value: 'PAS' }, 'Pasaporte'),
+              ]));
+          documentNumberIn.placeholder = factura ? '11 dígitos' : 'Documento del cliente';
+          setVisible(form, 'error', false);
+          syncLookupAvailability();
+        };
+        typeSel.addEventListener('change', syncDocumentTypes);
+        documentTypeSel.addEventListener('change', syncLookupAvailability);
+        documentNumberIn.addEventListener('input', resetIdentityLookup);
+        syncDocumentTypes();
+        lookupBtn.addEventListener('click', async () => {
+          lookupBtn.disabled = true;
+          lookupBtn.textContent = 'Consultando…';
+          const result = await erpStore.lookupOfficialIdentity(documentTypeSel.value, documentNumberIn.value);
+          lookupBtn.disabled = false;
+          lookupBtn.textContent = 'Consultar';
+          if (!result?.ok) return;
+          identityLookup = result.data;
+          customerNameIn.value = identityLookup.nombre_razon_social || '';
+          addressIn.value = identityLookup.direccion || '';
+          customerNameIn.readOnly = true;
+          addressIn.readOnly = Boolean(identityLookup.direccion);
+          setText(
+            form,
+            'identity-result',
+            `${identityLookup.tipo_documento} ${identityLookup.numero_documento} · ${identityLookup.estado} · ${identityLookup.condicion}`
+          );
+          setVisible(form, 'identity-result', true);
+          setVisible(form, 'not-found-wrap', Boolean(identityLookup.no_habido));
+        });
+        getRef(form, 'cancel-btn')?.addEventListener('click', close);
+        form.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          const doc = documentNumberIn.value.trim();
+          if (documentTypeSel.value === 'RUC' && !/^\d{11}$/.test(doc)) {
+            setText(form, 'error', 'El RUC debe contener exactamente 11 dígitos.');
+            setVisible(form, 'error', true);
+            return;
+          }
+          if (documentTypeSel.value === 'DNI' && !/^\d{8}$/.test(doc)) {
+            setText(form, 'error', 'El DNI debe contener exactamente 8 dígitos.');
+            setVisible(form, 'error', true);
+            return;
+          }
+          const requiresLookup = ['RUC', 'DNI'].includes(documentTypeSel.value);
+          if (requiresLookup && !identityLookup) {
+            setText(form, 'error', `Consulta y valida el ${documentTypeSel.value} antes de emitir.`);
+            setVisible(form, 'error', true);
+            lookupBtn.focus();
+            return;
+          }
+          if (identityLookup?.no_habido && !acceptNotFound.checked) {
+            setText(form, 'error', 'Debes reconocer la condición NO HABIDO antes de emitir.');
+            setVisible(form, 'error', true);
+            return;
+          }
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = 'Emitiendo…';
+          const result = await erpStore.issueInvoice({
+            type: typeSel.value,
+            consumptionCode: receipt.code,
+            customerName: customerNameIn.value.trim(),
+            customerDoc: doc,
+            documentType: documentTypeSel.value,
+            address: addressIn.value.trim(),
+            identityLookupId: identityLookup?.id_consulta,
+            acceptNotFoundCondition: Boolean(identityLookup?.no_habido && acceptNotFound.checked),
+            items: [{ description: `Venta directa (${receipt.code})`, amount: Number(receipt.total) }],
+          });
+          if (result?.ok) {
+            close();
+            onIssued?.(result.data);
+          } else {
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = 'Emitir comprobante';
+          }
+        });
+        return form;
+      },
+    });
+  }
+
+  function openPaymentReceipt(receipt) {
+    openModal({
+      title: 'Comprobante de pago directo',
+      subtitle: receipt.integrationPending
+        ? 'El cobro fue registrado. La integración con Finanzas se reintentará de forma segura.'
+        : 'El cobro y su asiento en Finanzas fueron confirmados.',
+      renderBody: (close) => {
+        const detail = (label, value, strong = false) => h(
+          'div',
+          { className: 'row-between py-2 border-b border-slate-100 gap-4' },
+          h('span', { className: 'text-xs text-slate-500' }, label),
+          h('span', { className: `${strong ? 'font-bold text-navy' : 'font-medium text-slate-700'} text-right` }, value || '—')
+        );
+        const body = h(
+          'div',
+          { className: 'stack-md' },
+          h(
+            'div',
+            { className: 'rounded-lg border border-slate-200 p-4' },
+            detail('Operación', receipt.code),
+            detail('Fecha', new Date(receipt.date).toLocaleString('es-PE')),
+            detail('Origen', receipt.source),
+            detail('Medio de pago', receipt.method),
+            detail('Referencia', receipt.reference || 'No aplica'),
+            detail('Total', formatCurrency(receipt.total), true),
+            detail('Recibido', formatCurrency(receipt.received)),
+            detail('Vuelto', formatCurrency(receipt.change)),
+            h(
+              'div',
+              { className: `mt-3 rounded-md p-3 text-xs ${receipt.integrationPending ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-800'}` },
+              receipt.integrationStatus,
+              receipt.integrationMessage ? ` · ${receipt.integrationMessage}` : ''
+            )
+          ),
+          h(
+            'div',
+            { className: 'row-end gap-2' },
+            h('button', { type: 'button', className: 'btn btn-outline', onClick: close }, 'Cerrar'),
+            !receipt.integrationPending && erpStore.canEditTab('m4', 'facturacion')
+              ? h('button', {
+                  type: 'button',
+                  className: 'btn btn-outline',
+                  onClick: (event) => {
+                    const button = event.currentTarget;
+                    openDirectInvoiceModal(receipt, () => {
+                      button.disabled = true;
+                      button.textContent = 'Comprobante emitido';
+                    });
+                  },
+                }, 'Emitir boleta/factura')
+              : null,
+            h('button', {
+              type: 'button',
+              className: 'btn btn-primary',
+              onClick: () => {
+                const popup = window.open('', '_blank', 'width=430,height=680');
+                if (!popup) return;
+                const rows = [
+                  ['Operación', receipt.code],
+                  ['Fecha', new Date(receipt.date).toLocaleString('es-PE')],
+                  ['Origen', receipt.source],
+                  ['Medio', receipt.method],
+                  ['Referencia', receipt.reference || 'No aplica'],
+                  ['Total', formatCurrency(receipt.total)],
+                  ['Recibido', formatCurrency(receipt.received)],
+                  ['Vuelto', formatCurrency(receipt.change)],
+                  ['Integración', receipt.integrationStatus],
+                ];
+                popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Pago ${escapePrintHtml(receipt.code)}</title><style>body{font-family:Arial,sans-serif;margin:28px;color:#0f172a}h1{font-size:20px;margin-bottom:4px}p{color:#64748b;font-size:12px}.row{display:flex;justify-content:space-between;gap:16px;border-bottom:1px solid #e2e8f0;padding:10px 0;font-size:13px}.total{font-weight:700;font-size:16px}.status{margin-top:16px;padding:10px;background:#f1f5f9;font-size:12px}@media print{button{display:none}}</style></head><body><h1>Hotel Boulevard</h1><p>Comprobante interno de pago directo</p>${rows.map(([label, value]) => `<div class="row${label === 'Total' ? ' total' : ''}"><span>${escapePrintHtml(label)}</span><strong>${escapePrintHtml(value)}</strong></div>`).join('')}<div class="status">Conserve este comprobante como constancia de la operación.</div><script>window.onload=()=>window.print();<\/script></body></html>`);
+                popup.document.close();
+              },
+            }, icon('printer', 'w-4'), ' Imprimir')
+          )
+        );
+        return body;
+      },
+    });
+  }
+
+  function openDirectPaymentModal({ total, title = 'Confirmar pago directo', onConfirm }) {
+    openModal({
+      title,
+      subtitle: 'El cobro se conciliará con el turno de caja abierto de la sede actual.',
+      renderBody: (close) => {
+        const form = cloneModal('modal-pago-directo');
+        const methodSel = getRef(form, 'method');
+        const receivedIn = getRef(form, 'received');
+        const changeIn = getRef(form, 'change');
+        const referenceWrap = getRef(form, 'reference-wrap');
+        const referenceIn = getRef(form, 'reference');
+        const confirmBtn = getRef(form, 'confirm-btn');
+        const shift = (erpStore.state?.cashShifts ?? []).find((item) => item.status === 'Abierta');
+
+        setText(form, 'total', formatCurrency(total));
+        setText(
+          form,
+          'shift',
+          shift
+            ? `Turno abierto: ${shift.shift || shift.id} · ${shift.cashier || 'Caja de la sede'}`
+            : 'No existe un turno de caja abierto. Debes abrirlo en Facturación y Finanzas.'
+        );
+        receivedIn.value = Number(total).toFixed(2);
+
+        const updatePaymentFields = () => {
+          const cash = methodSel.value === 'Efectivo';
+          setVisible(form, 'reference-wrap', !cash);
+          referenceIn.required = !cash;
+          receivedIn.readOnly = !cash;
+          if (!cash) receivedIn.value = Number(total).toFixed(2);
+          const received = Number(receivedIn.value || 0);
+          changeIn.value = formatCurrency(Math.max(0, received - Number(total)));
+          setVisible(form, 'error', false);
+        };
+        methodSel.addEventListener('change', updatePaymentFields);
+        receivedIn.addEventListener('input', updatePaymentFields);
+        updatePaymentFields();
+
+        getRef(form, 'cancel-btn')?.addEventListener('click', close);
+        form.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          if (!shift) {
+            setText(form, 'error', 'No se puede cobrar sin un turno de caja abierto.');
+            setVisible(form, 'error', true);
+            return;
+          }
+          const received = Number(receivedIn.value || 0);
+          if (received + 0.001 < Number(total)) {
+            setText(form, 'error', 'El importe recibido es menor que el total.');
+            setVisible(form, 'error', true);
+            return;
+          }
+          if (methodSel.value !== 'Efectivo' && !referenceIn.value.trim()) {
+            setText(form, 'error', 'Ingresa la referencia de la operación.');
+            setVisible(form, 'error', true);
+            return;
+          }
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = 'Procesando…';
+          try {
+            const result = await onConfirm({
+              method: methodSel.value,
+              received,
+              reference: referenceIn.value.trim(),
+            });
+            if (result?.ok) {
+              close();
+              if (result.data?.receipt) openPaymentReceipt(result.data.receipt);
+            }
+          } finally {
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = 'Confirmar cobro';
+          }
+        });
+        return form;
+      },
+    });
+  }
+
   function openProductModal(editing) {
     const cat = erpStore.state?.catalogs ?? {};
     const articles = erpStore.state?.inventory ?? [];
@@ -288,23 +580,43 @@ export function renderServiciosPOSModule() {
       renderBody: (close) => {
         const form = cloneModal('modal-kardex');
         const warehouseSel = getRef(form, 'warehouse');
+        const destinationWarehouseSel = getRef(form, 'destination-warehouse');
         const typeSel = getRef(form, 'type');
         const qtyIn = getRef(form, 'qty');
         const refIn = getRef(form, 'ref');
 
-        mount(warehouseSel, (erpStore.state?.catalogs?.warehouses ?? []).filter((warehouse) => warehouse.active).map((warehouse) =>
+        const activeWarehouses = (erpStore.state?.catalogs?.warehouses ?? []).filter((warehouse) => warehouse.active);
+        mount(warehouseSel, activeWarehouses.map((warehouse) =>
           h('option', { value: warehouse.id }, `${warehouse.name}${warehouse.main ? ' · Principal' : ''}`)
         ));
+        mount(destinationWarehouseSel, activeWarehouses.map((warehouse) =>
+          h('option', { value: warehouse.id }, `${warehouse.name}${warehouse.main ? ' · Principal' : ''}`)
+        ));
+
+        const syncMovementType = () => {
+          const transfer = typeSel.value === 'Transferencia entre almacenes';
+          setVisible(form, 'destination-wrap', transfer);
+          if (transfer && destinationWarehouseSel.value === warehouseSel.value) {
+            destinationWarehouseSel.value = activeWarehouses.find((warehouse) => warehouse.id !== warehouseSel.value)?.id || '';
+          }
+        };
+        typeSel.addEventListener('change', syncMovementType);
+        warehouseSel.addEventListener('change', syncMovementType);
+        syncMovementType();
 
         setText(form, 'qty-label', `Cantidad (${item.unit})`);
         qtyIn.value = '10';
         refIn.value = 'Ajuste manual Almacén';
 
         getRef(form, 'cancel-btn')?.addEventListener('click', close);
-        form.addEventListener('submit', (e) => {
+        form.addEventListener('submit', async (e) => {
           e.preventDefault();
-          erpStore.adjustInventory(item.id, typeSel.value, Number(qtyIn.value), refIn.value, warehouseSel.value);
-          close();
+          const result = typeSel.value === 'Transferencia entre almacenes'
+            ? await erpStore.transferInventory(
+                item.id, Number(qtyIn.value), refIn.value, warehouseSel.value, destinationWarehouseSel.value
+              )
+            : await erpStore.adjustInventory(item.id, typeSel.value, Number(qtyIn.value), refIn.value, warehouseSel.value);
+          if (result?.ok) close();
         });
         return form;
       },
@@ -327,6 +639,39 @@ export function renderServiciosPOSModule() {
           if (result?.ok) {
             getPagedList('m3.inventario.kardex', { path: '/m3/inventario/kardex', pageSize: 10 }).reload();
             close();
+          }
+        });
+        return form;
+      },
+    });
+  }
+
+  function openIntegrationResolutionModal(integration, action, onDone) {
+    const retry = action === 'retry';
+    openModal({
+      title: retry ? `Reintentar integración ${integration.id_referencia}` : `Resolver integración ${integration.id_referencia}`,
+      subtitle: retry
+        ? 'Se reiniciará el contador y el envío se procesará inmediatamente.'
+        : 'Úsalo únicamente cuando la operación fue regularizada fuera del sistema.',
+      renderBody: (close) => {
+        const reason = h('textarea', {
+          className: 'input-control', rows: 3, required: true, minlength: 3,
+          placeholder: retry ? 'Motivo del reintento' : 'Describe la regularización realizada',
+        });
+        const cancel = h('button', { type: 'button', className: 'btn btn-outline-muted' }, 'Cancelar');
+        const submit = h('button', { type: 'submit', className: retry ? 'btn btn-primary' : 'btn btn-teal' }, retry ? 'Reintentar ahora' : 'Marcar resuelta');
+        const form = h('form', { className: 'stack-md' }, reason, h('div', { className: 'row-wrap justify-end' }, cancel, submit));
+        cancel.addEventListener('click', close);
+        form.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          submit.disabled = true;
+          const result = retry
+            ? await erpStore.retryExternalIntegration(integration.id_envio, reason.value)
+            : await erpStore.resolveExternalIntegration(integration.id_envio, reason.value);
+          submit.disabled = false;
+          if (result?.ok) {
+            close();
+            onDone?.();
           }
         });
         return form;
@@ -629,15 +974,33 @@ export function renderServiciosPOSModule() {
       title: `${title} ${order.code}`,
       subtitle: action === 'aprobar' ? 'La aprobación respeta la segregación de funciones configurada.' : undefined,
       renderBody: (close) => {
+        const activeReceipts = (order.receipts ?? []).filter((receipt) => receipt.rawStatus !== 'anulada');
+        const receiptSelect = action === 'anularRecepcion'
+          ? h(
+              'select',
+              { className: 'select-control' },
+              ...activeReceipts.map((receipt) => h(
+                'option',
+                { value: receipt.id },
+                `${receipt.id}${receipt.documentNumber ? ` · ${receipt.documentNumber}` : ''}${receipt.createdAt ? ` · ${receipt.createdAt}` : ''}`
+              ))
+            )
+          : null;
         const reason = h('textarea', { className: 'input-control', rows: 3, required: true, minlength: 3, placeholder });
         const back = h('button', { type: 'button', className: 'btn btn-outline-muted' }, 'Volver');
         const submit = h('button', { type: 'submit', className: action === 'aprobar' ? 'btn btn-teal' : 'btn btn-primary' }, title);
-        const form = h('form', { className: 'stack-md' }, reason, h('div', { className: 'row-wrap justify-end' }, back, submit));
+        const form = h(
+          'form',
+          { className: 'stack-md' },
+          receiptSelect ? h('div', null, h('label', { className: 'field-label' }, 'Recepción a anular'), receiptSelect) : null,
+          reason,
+          h('div', { className: 'row-wrap justify-end' }, back, submit)
+        );
         back.addEventListener('click', close);
         form.addEventListener('submit', async (event) => {
           event.preventDefault();
           const value = reason.value.trim();
-          const receipt = order.receipts?.find((r) => r.rawStatus !== 'anulada');
+          const receipt = activeReceipts.find((item) => item.id === receiptSelect?.value);
           const result = action === 'cancelar'
             ? await erpStore.cancelPurchaseOrder(order.id, value)
             : action === 'anularRecepcion' && receipt
@@ -653,16 +1016,14 @@ export function renderServiciosPOSModule() {
   function openPurchaseSendModal(order) {
     openModal({
       title: `Enviar orden ${order.code}`,
-      subtitle: 'Selecciona el medio utilizado para remitir la orden aprobada al proveedor.',
+      subtitle: 'El sistema enviará realmente la orden y solo cambiará el estado cuando el proveedor confirme la recepción técnica.',
       renderBody: (close) => {
         const medium = h('select', { className: 'select-control' },
           h('option', { value: 'correo electrónico' }, 'Correo electrónico'),
-          h('option', { value: 'portal de proveedor' }, 'Portal de proveedor'),
-          h('option', { value: 'entrega física' }, 'Entrega física'),
-          h('option', { value: 'mensajería' }, 'Mensajería')
+          h('option', { value: 'portal de proveedor' }, 'Portal / API del proveedor')
         );
         const back = h('button', { type: 'button', className: 'btn btn-outline-muted' }, 'Volver');
-        const submit = h('button', { type: 'submit', className: 'btn btn-primary' }, 'Registrar envío');
+        const submit = h('button', { type: 'submit', className: 'btn btn-primary' }, 'Enviar orden');
         const form = h('form', { className: 'stack-md' },
           h('div', null, h('label', { className: 'field-label' }, 'Medio de envío'), medium),
           h('div', { className: 'row-wrap justify-end' }, back, submit)
@@ -670,8 +1031,14 @@ export function renderServiciosPOSModule() {
         back.addEventListener('click', close);
         form.addEventListener('submit', async (event) => {
           event.preventDefault();
+          submit.disabled = true;
+          submit.textContent = 'Enviando…';
           const result = await erpStore.sendPurchaseOrder(order.id, medium.value);
           if (result?.ok) close();
+          else {
+            submit.disabled = false;
+            submit.textContent = 'Enviar orden';
+          }
         });
         return form;
       },
@@ -943,10 +1310,22 @@ export function renderServiciosPOSModule() {
         cancel.addEventListener('click', close);
         form.addEventListener('submit', async (event) => {
           event.preventDefault();
-          const result = await erpStore.completeServiceRequest(request, {
-            quantity: Number(qty.value), paymentMode: payment.value,
-          });
-          if (result?.ok) close();
+          const complete = async (paymentData) => {
+            const result = await erpStore.completeServiceRequest(request, {
+              quantity: Number(qty.value), paymentMode: payment.value, payment: paymentData,
+            });
+            if (result?.ok) close();
+            return result;
+          };
+          if (payment.value === 'Pago Directo') {
+            openDirectPaymentModal({
+              total: Number(qty.value) * Number(request.unitPrice || 0),
+              title: `Cobrar servicio ${request.id}`,
+              onConfirm: complete,
+            });
+            return;
+          }
+          await complete();
         });
         return form;
       },
@@ -1262,7 +1641,7 @@ export function renderServiciosPOSModule() {
     } else if (activeTab === 'pos') {
       const invById = new Map(state.inventory.map((i) => [i.id, i]));
       const cartTotal = m3Ui.cart.reduce((s, c) => s + c.quantity * c.unitPrice, 0);
-      const selectedFolio = openFolios.find((f) => f.id === m3Ui.posFolioId);
+      let selectedFolio = openFolios.find((f) => f.id === m3Ui.posFolioId);
       const filteredProducts = state.products.filter(
         (p) => p.available !== false && (m3Ui.posCategory === 'Todos' || p.category === m3Ui.posCategory)
       );
@@ -1346,8 +1725,12 @@ export function renderServiciosPOSModule() {
         m3Ui.posTable = e.target.value;
       });
 
-      setVisible(tabBody, 'folio-wrap', m3Ui.posPaymentMode === 'Cargo a Habitación');
+      setVisible(tabBody, 'folio-wrap', m3Ui.posPaymentMode === 'Cargo a Habitación' || m3Ui.posOrigin === 'Room Service');
       const folioSel = getRef(tabBody, 'folio-select');
+      if (!selectedFolio && openFolios.length > 0) {
+        m3Ui.posFolioId = openFolios[0].id;
+        selectedFolio = openFolios[0];
+      }
       mount(
         folioSel,
         openFolios.length === 0
@@ -1359,6 +1742,18 @@ export function renderServiciosPOSModule() {
         m3Ui.posFolioId = e.target.value;
         renderContent();
       });
+      const showFolioSummary = Boolean(selectedFolio) &&
+        (m3Ui.posPaymentMode === 'Cargo a Habitación' || m3Ui.posOrigin === 'Room Service');
+      setVisible(tabBody, 'folio-summary', showFolioSummary);
+      if (showFolioSummary) {
+        setText(tabBody, 'folio-guest', selectedFolio.guestName || 'Huésped sin nombre disponible');
+        setText(
+          tabBody,
+          'folio-meta',
+          `Hab. ${selectedFolio.roomNumber || '—'} · Folio ${selectedFolio.code || selectedFolio.id}`
+        );
+        setText(tabBody, 'folio-balance', formatCurrency(Number(selectedFolio.balance || 0)));
+      }
 
       mountRef(
         tabBody,
@@ -1383,21 +1778,42 @@ export function renderServiciosPOSModule() {
       setVisible(tabBody, 'submit-btn', canEditCurrentTab && m3Ui.cart.length > 0);
       const submitBtn = getRef(tabBody, 'submit-btn');
       if (submitBtn && canEditCurrentTab) {
+        const requiresActiveStay = m3Ui.posPaymentMode === 'Cargo a Habitación' || m3Ui.posOrigin === 'Room Service';
+        submitBtn.disabled = requiresActiveStay && !selectedFolio;
+        submitBtn.title = submitBtn.disabled
+          ? 'Se requiere una estadía activa con folio abierto para cargar el consumo.'
+          : '';
         mountRef(tabBody, 'submit-icon', icon('check', 'w-4'));
-        setText(tabBody, 'submit-label', m3Ui.posPaymentMode === 'Cargo a Habitación' ? 'Confirmar y Cargar a Habitación' : 'Registrar Venta Directa');
-        submitBtn.addEventListener('click', async () => {
+        const commandSource = ['Restaurante', 'Bar', 'Room Service'].includes(m3Ui.posOrigin);
+        setText(
+          tabBody,
+          'submit-label',
+          commandSource
+            ? (m3Ui.posPaymentMode === 'Pago Directo' ? 'Registrar pedido · Cobrar al entregar' : 'Registrar pedido · Cargar al entregar')
+            : (m3Ui.posPaymentMode === 'Cargo a Habitación' ? 'Confirmar y cargar a habitación' : 'Cobrar venta directa')
+        );
+        const submitOrder = async (payment) => {
           const targetRoom = selectedFolio ? state.rooms.find((r) => r.number === selectedFolio.roomNumber) : null;
           const res = await erpStore.createPOSOrder({
             source: m3Ui.posOrigin,
             tableNumber: m3Ui.posOrigin === 'Restaurante' || m3Ui.posOrigin === 'Bar' ? m3Ui.posTable : undefined,
-            roomId: m3Ui.posPaymentMode === 'Cargo a Habitación' ? targetRoom?.id : undefined,
+            roomId: m3Ui.posPaymentMode === 'Cargo a Habitación' || m3Ui.posOrigin === 'Room Service' ? targetRoom?.id : undefined,
             paymentMode: m3Ui.posPaymentMode === 'Pago Directo' ? 'Pago Directo' : 'Cargo a Habitación',
+            payment,
             items: m3Ui.cart.map((c) => ({ id: c.productId, name: c.name, quantity: c.quantity, unitPrice: c.unitPrice })),
           });
           if (res.ok) {
             m3Ui.cart = [];
             renderContent();
           }
+          return res;
+        };
+        submitBtn.addEventListener('click', () => {
+          if (m3Ui.posPaymentMode === 'Pago Directo' && !commandSource) {
+            openDirectPaymentModal({ total: cartTotal, title: 'Cobrar venta directa', onConfirm: submitOrder });
+            return;
+          }
+          submitOrder();
         });
       }
 
@@ -1405,7 +1821,10 @@ export function renderServiciosPOSModule() {
         const row = clone('fila-historial-consumo');
         setText(row, 'title', `${consumption.code} · ${consumption.source || 'POS'}${consumption.roomNumber ? ` · Hab. ${consumption.roomNumber}` : ''}`);
         setText(row, 'items', consumption.items.map((item) => `${item.quantity}x ${item.name}`).join(', ') || 'Sin detalle');
-        setText(row, 'meta', `${consumption.paymentMode || 'Forma de cobro no indicada'}${consumption.guestName ? ` · ${consumption.guestName}` : ''} · ${consumption.createdAt || ''}${consumption.stayId ? ` · Total estadía: ${formatCurrency(consumption.stayTotal)}` : ''}`);
+        const paymentDetail = consumption.paymentMethod
+          ? ` · ${consumption.paymentMethod}${consumption.paymentReference ? ` (${consumption.paymentReference})` : ''}${consumption.changeAmount > 0 ? ` · Vuelto ${formatCurrency(consumption.changeAmount)}` : ''}`
+          : '';
+        setText(row, 'meta', `${consumption.paymentMode || 'Forma de cobro no indicada'}${paymentDetail}${consumption.guestName ? ` · ${consumption.guestName}` : ''} · ${consumption.createdAt || ''}${consumption.stayId ? ` · Total estadía: ${formatCurrency(consumption.stayTotal)}` : ''}`);
         setText(row, 'total', formatCurrency(consumption.total));
         mountRef(row, 'status', StatusText({ label: consumption.status, variant: getStatusVariant(consumption.status) }));
         const pending = consumption.rawStatus === 'por confirmar';
@@ -1425,7 +1844,17 @@ export function renderServiciosPOSModule() {
               return result;
             },
           }));
-          getRef(row, 'confirm-btn').addEventListener('click', () => erpStore.confirmConsumption(consumption.id));
+          getRef(row, 'confirm-btn').addEventListener('click', () => {
+            if (consumption.paymentMode === 'pago directo' && !consumption.paymentMethod) {
+              openDirectPaymentModal({
+                total: consumption.total,
+                title: `Cobrar consumo ${consumption.code}`,
+                onConfirm: (payment) => erpStore.confirmConsumption(consumption, payment),
+              });
+              return;
+            }
+            erpStore.confirmConsumption(consumption);
+          });
           getRef(row, 'discard-btn').addEventListener('click', () => openConsumptionReasonModal(consumption, 'descartar'));
         }
         if (canEditCurrentTab && confirmed) {
@@ -1477,6 +1906,14 @@ export function renderServiciosPOSModule() {
           setText(row, 'meta', `${integration.destino} · ${integration.fecha_hora_intento || ''}${integration.motivo_rechazo ? ` · ${integration.motivo_rechazo}` : ''}`);
           setText(row, 'attempts', `${integration.numero_intento}/4 intentos`);
           mountRef(row, 'status', StatusText({ label: integration.estado, variant: getStatusVariant(integration.estado) }));
+          const actionable = canEditCurrentTab && ['rechazado', 'sin respuesta'].includes(integration.estado);
+          setVisible(row, 'retry-btn', actionable);
+          setVisible(row, 'resolve-btn', actionable);
+          if (actionable) {
+            const reload = () => getPagedList('m3.integraciones', { path: '/m3/integraciones/envios', pageSize: 10 }).reload();
+            getRef(row, 'retry-btn').addEventListener('click', () => openIntegrationResolutionModal(integration, 'retry', reload));
+            getRef(row, 'resolve-btn').addEventListener('click', () => openIntegrationResolutionModal(integration, 'resolve', reload));
+          }
           return row;
         }),
         empty: { iconName: 'check', title: 'Sin envíos externos', description: 'No hay integraciones registradas.' },
@@ -1561,10 +1998,23 @@ export function renderServiciosPOSModule() {
           }
           if (showAction) {
             const btn = getRef(row, 'action-btn');
-            btn.textContent = ord.status === 'Preparando' ? 'En camino' : 'Entregar';
-            btn.addEventListener('click', () =>
-              erpStore.updatePOSOrderStatus(ord.id, ord.status === 'Preparando' ? 'En camino' : 'Entregado')
-            );
+            const next = ord.rawStatus === 'pendiente'
+              ? { label: 'Iniciar preparación', target: 'Preparando' }
+              : ord.rawStatus === 'en preparación'
+                ? { label: 'Marcar lista', target: 'Lista' }
+                : { label: ord.paymentMode === 'pago directo' ? 'Entregar y cobrar' : 'Entregar', target: 'Entregado' };
+            btn.textContent = next.label;
+            btn.addEventListener('click', () => {
+              if (next.target === 'Entregado' && ord.paymentMode === 'pago directo') {
+                openDirectPaymentModal({
+                  total: ord.total,
+                  title: `Cobrar comanda ${ord.code}`,
+                  onConfirm: (payment) => erpStore.updatePOSOrderStatus(ord.id, next.target, payment),
+                });
+                return;
+              }
+              erpStore.updatePOSOrderStatus(ord.id, next.target);
+            });
           }
           if (cancellable) getRef(row, 'cancel-btn').addEventListener('click', () => openComandaCancelModal(ord));
           return row;
@@ -1635,7 +2085,24 @@ export function renderServiciosPOSModule() {
               const showDeliver = canEditCurrentTab && !['Entregado', 'Cobrado', 'Cancelada', 'Anulado', 'Descartado'].includes(ord.status);
               setVisible(row, 'deliver-btn', showDeliver);
               if (showDeliver) {
-                getRef(row, 'deliver-btn').addEventListener('click', () => erpStore.updatePOSOrderStatus(ord.id, 'Entregado'));
+                const next = ord.rawStatus === 'pendiente'
+                  ? { label: 'Iniciar preparación', target: 'Preparando' }
+                  : ord.rawStatus === 'en preparación'
+                    ? { label: 'Marcar lista', target: 'Lista' }
+                    : { label: ord.paymentMode === 'pago directo' ? 'Entregar y cobrar' : 'Entregar', target: 'Entregado' };
+                const button = getRef(row, 'deliver-btn');
+                button.textContent = next.label;
+                button.addEventListener('click', () => {
+                  if (next.target === 'Entregado' && ord.paymentMode === 'pago directo') {
+                    openDirectPaymentModal({
+                      total: ord.total,
+                      title: `Cobrar pedido ${ord.code}`,
+                      onConfirm: (payment) => erpStore.updatePOSOrderStatus(ord.id, next.target, payment),
+                    });
+                    return;
+                  }
+                  erpStore.updatePOSOrderStatus(ord.id, next.target);
+                });
               }
               return row;
             }));
@@ -1786,6 +2253,7 @@ export function renderServiciosPOSModule() {
             roomNumber: row.numero_habitacion,
             guestName: row.huesped_nombre,
             requestedQuantity: Number(row.cantidad_solicitada || 0),
+            unitPrice: Number(row.precio_capturado || 0),
             scheduledAt: row.fecha_hora_prevista,
             rawStatus: row.estado,
             status: requestStatus[row.estado] || row.estado,
@@ -1842,15 +2310,15 @@ export function renderServiciosPOSModule() {
         reqPager.slice.map((req) => {
           const invItem = state.inventory.find((i) => i.id === req.inventoryItemId);
           const row = clone('fila-requisicion');
-          setText(row, 'title', `${req.code} · ${req.itemName} (${req.quantity} ${req.unit})`);
+          setText(row, 'title', `${req.code} · ${req.itemName} (${req.remainingQuantity} ${req.unit} pendientes)`);
           setText(
             row,
             'meta',
-            `Solicitante: ${req.requestedByUser || 'Personal'} (${req.requestedByArea})${invItem ? ` · Stock almacén actual: ${invItem.stock} ${invItem.unit}` : ''}`
+            `Solicitado: ${req.quantity} · Entregado: ${req.deliveredQuantity || 0} · Solicitante: ${req.requestedByUser || 'Personal'} (${req.requestedByArea})${invItem ? ` · Stock almacén actual: ${invItem.stock} ${invItem.unit}` : ''}`
           );
           mountRef(row, 'status', StatusText({ label: req.status, variant: getStatusVariant(req.status) }));
 
-          const canDispatch = canEditCurrentTab && req.status === 'Solicitada';
+          const canDispatch = canEditCurrentTab && ['Solicitada', 'Parcialmente atendida'].includes(req.status);
           const canPurchase = canEditCurrentTab && (req.status === 'Solicitada' || req.status === 'Compra requerida');
           setVisible(row, 'dispatch-btn', canDispatch);
           setVisible(row, 'purchase-btn', canPurchase);
@@ -2169,6 +2637,23 @@ export function renderServiciosPOSModule() {
             setText(row, 'value', values.value || '');
             return row;
           });
+      const loadExportHistory = async () => {
+        try {
+          const response = await apiV1Request('/m3/reportes/generados?page=1&pageSize=10');
+          const exports = response?.data ?? [];
+          mount(getRef(tabBody, 'exports-history'), ...(exports.length > 0
+            ? exports.map((entry) => {
+                const row = clone('export-row');
+                setText(row, 'name', entry.nombre_archivo);
+                setText(row, 'meta', `${entry.fecha_desde} a ${entry.fecha_hasta} · ${entry.usuario_generacion} · ${entry.fecha_hora}`);
+                setText(row, 'format', entry.formato);
+                return row;
+              })
+            : [empty('Todavía no se generaron archivos de reporte.')]));
+        } catch (error) {
+          mount(getRef(tabBody, 'exports-history'), empty(error?.message || 'No se pudo cargar el historial.'));
+        }
+      };
       const loadReport = async () => {
         if (!from.value || !to.value || to.value < from.value) return;
         mount(getRef(tabBody, 'summary'), h('div', { className: 'text-xs text-slate-500' }, 'Cargando reporte…'));
@@ -2178,7 +2663,10 @@ export function renderServiciosPOSModule() {
           mount(getRef(tabBody, 'summary'),
             StatTile({ label: 'Ventas confirmadas', value: formatCurrency(Number(report.resumen?.ventas || 0)), tone: 'success' }),
             StatTile({ label: 'Operaciones', value: Number(report.resumen?.consumos || 0), tone: 'teal' }),
-            StatTile({ label: 'Estadías atendidas', value: Number(report.resumen?.estadias_atendidas || 0) })
+            StatTile({ label: 'Estadías atendidas', value: Number(report.resumen?.estadias_atendidas || 0) }),
+            StatTile({ label: 'Compras recibidas', value: formatCurrency(Number(report.indicadores?.compras || 0)) }),
+            StatTile({ label: 'Artículos críticos', value: Number(report.indicadores?.articulos_criticos || 0), tone: 'warning' }),
+            StatTile({ label: 'Integraciones pendientes', value: Number(report.indicadores?.integraciones_pendientes || 0), tone: 'warning' })
           );
           mount(getRef(tabBody, 'sales'), ...reportRows(report.ventas ?? [], (entry) => ({
             title: entry.nombre, meta: `${entry.operaciones} operación(es)`, value: formatCurrency(Number(entry.total || 0)),
@@ -2192,13 +2680,33 @@ export function renderServiciosPOSModule() {
           mount(getRef(tabBody, 'recommendations'), ...reportRows(report.recomendaciones ?? [], (entry) => ({
             title: entry.tipo, meta: entry.estado, value: String(entry.cantidad || 0),
           }), 'No se generaron recomendaciones en el periodo.'));
+          mount(getRef(tabBody, 'payments'), ...reportRows(report.cobros ?? [], (entry) => ({
+            title: entry.forma_cobro, meta: `${entry.medio_pago === 'NO_APLICA' ? 'Cargo a habitación' : entry.medio_pago} · ${entry.operaciones} operación(es)`, value: formatCurrency(Number(entry.total || 0)),
+          }), 'No existen cobros confirmados en el periodo.'));
+          mount(getRef(tabBody, 'purchases'), ...reportRows(report.compras ?? [], (entry) => ({
+            title: entry.proveedor, meta: `${entry.recepciones} recepción(es)`, value: formatCurrency(Number(entry.total || 0)),
+          }), 'No se recibieron compras en el periodo.'));
+          mount(getRef(tabBody, 'critical-stock'), ...reportRows(report.inventario_critico ?? [], (entry) => ({
+            title: entry.nombre, meta: `Mínimo: ${Number(entry.stock_minimo || 0)} ${entry.unidad}`, value: `${Number(entry.stock_actual || 0)} ${entry.unidad}`,
+          }), 'No hay artículos en nivel crítico.'));
+          mount(getRef(tabBody, 'integrations'), ...reportRows(report.integraciones ?? [], (entry) => ({
+            title: entry.estado, meta: `${entry.intentos} intento(s) acumulados`, value: String(entry.cantidad || 0),
+          }), 'No hubo integraciones en el periodo.'));
         } catch (error) {
           mount(getRef(tabBody, 'summary'), h('div', { className: 'text-xs text-danger' }, error?.message || 'No se pudo generar el reporte.'));
         }
       };
       form.addEventListener('submit', (event) => { event.preventDefault(); loadReport(); });
-      getRef(tabBody, 'print-btn').addEventListener('click', () => window.print());
+      getRef(tabBody, 'export-csv-btn').addEventListener('click', async () => {
+        const result = await erpStore.exportOperationalReport('CSV', from.value, to.value);
+        if (result?.ok) loadExportHistory();
+      });
+      getRef(tabBody, 'export-pdf-btn').addEventListener('click', async () => {
+        const result = await erpStore.exportOperationalReport('PDF', from.value, to.value);
+        if (result?.ok) loadExportHistory();
+      });
       loadReport();
+      loadExportHistory();
     } else if (activeTab === 'ia_demanda') {
       const activeSuppliers = state.suppliers.filter((supplier) => supplier.active);
       const supById = new Map(activeSuppliers.map((s) => [s.id, s]));

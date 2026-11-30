@@ -421,7 +421,7 @@ function buildResourceList() {
     ['recetas', 'recetas', data('/m3/recetas')],
     ['requisiciones', 'requisiciones de almacén', data('/m3/requisiciones')],
     // M4
-    ['cuentas', 'folios', paged('/m4/cuentas?status=ACTIVA')],
+    ['cuentas', 'folios', paged('/m4/cuentas?status=ACTIVA,AJUSTE')],
     ['comprobantes', 'comprobantes recientes', paged('/m4/comprobantes', 1)],
     ['reportes', 'resumen financiero', data('/m4/reportes/resumen')],
     ['turnos', 'turno de caja abierto', paged('/m4/turnos-caja?status=ABIERTA', 1)],

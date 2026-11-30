@@ -129,6 +129,52 @@ export function createWriteActions(ctx) {
   const roomById = (id) => (s().rooms ?? []).find((r) => r.id === id);
   const reservationById = (id) => (s().reservations ?? []).find((r) => r.id === id);
   const openShift = () => (s().cashShifts ?? []).find((c) => c.status === 'Abierta');
+  const directPaymentPayload = (payment, total) => {
+    const shift = openShift();
+    if (!shift) return { error: ['Sin turno de caja abierto', 'Abre un turno de caja en Finanzas antes de cobrar.'] };
+    const method = paymentMethodCode(payment?.method);
+    if (!method) return { error: ['Medio de pago requerido', 'Selecciona efectivo, tarjeta, transferencia o billetera digital.'] };
+    const amount = Number(payment?.received);
+    if (!Number.isFinite(amount) || amount + 0.001 < Number(total)) {
+      return { error: ['Importe insuficiente', `El importe recibido debe cubrir ${money(total)}.`] };
+    }
+    if (method !== 'EFECTIVO' && Math.abs(amount - Number(total)) > 0.001) {
+      return { error: ['Importe inválido', 'Los pagos distintos de efectivo deben coincidir con el total.'] };
+    }
+    const reference = String(payment?.reference ?? '').trim();
+    if (method !== 'EFECTIVO' && !reference) {
+      return { error: ['Referencia requerida', 'Ingresa el código o referencia de la operación.'] };
+    }
+    return {
+      data: {
+        medio_pago_directo: method,
+        id_turno_caja_externo: shift.id,
+        referencia_pago: reference || undefined,
+        monto_recibido: money(amount),
+      },
+    };
+  };
+  const directPaymentReceipt = ({ code, source, total, paymentData, confirmation }) => {
+    const confirmed = confirmation?.data ?? confirmation ?? {};
+    const integration = confirmed.integracion ?? {};
+    const failed = Number(integration.fallidos ?? 0);
+    const accepted = Number(integration.aceptados ?? 0);
+    const pending = integration.estado === 'pendiente' || failed > 0 || accepted === 0;
+    const received = Number(paymentData?.monto_recibido ?? total);
+    return {
+      code,
+      source,
+      date: new Date().toISOString(),
+      method: titleCase(paymentData?.medio_pago_directo || ''),
+      total: Number(total),
+      received,
+      change: Math.max(0, received - Number(total)),
+      reference: paymentData?.referencia_pago || '',
+      integrationStatus: pending ? 'Pendiente de integración con Finanzas' : 'Integrado con Finanzas',
+      integrationPending: pending,
+      integrationMessage: integration.mensaje || '',
+    };
+  };
   const activeStayOf = (guestId) =>
     (s().reservations ?? []).find((r) => r.guestId === guestId && r.status === 'Check-in' && r.stayId);
 
@@ -301,13 +347,14 @@ export function createWriteActions(ctx) {
       });
     },
 
-    async performCheckOut(resId, authorizePendingBalance = false) {
+    async performCheckOut(resId, authorizePendingBalance = false, authorization = {}) {
       const res = reservationById(resId);
       if (!res) return fail('Reserva no encontrada', 'Actualiza la página e inténtalo de nuevo.');
       if (!res.stayId) return fail('Sin estadía activa', 'La reserva no tiene una estadía en curso para cerrar.');
       const body = { autorizar_saldo_pendiente: Boolean(authorizePendingBalance) };
       if (authorizePendingBalance) {
-        body.motivo_autorizacion = 'Saldo pendiente trasladado a cuentas por cobrar con autorización de recepción';
+        body.motivo_autorizacion = String(authorization.reason ?? '').trim();
+        body.fecha_vencimiento_cxc = authorization.dueDate || undefined;
       }
       return run('Check-out registrado', () => post(`/m1/estadias/${res.stayId}/check-out`, body), {
         refreshKeys: ['reservas', 'habitaciones', 'cuentas', 'cxc', 'ordenesLimpieza'],
@@ -518,6 +565,7 @@ export function createWriteActions(ctx) {
             descripcion: String(input.description ?? '').trim().slice(0, 300),
             criticidad,
             origen,
+            evidencia: input.evidence ?? undefined,
           }),
         { refreshKeys: ['incidencias'], detail: `Prioridad ${criticidad}` }
       );
@@ -554,7 +602,10 @@ export function createWriteActions(ctx) {
             horas_trabajadas: h,
             costo_total: money(c),
           }),
-        { refreshKeys: ['ordenesTrabajo', 'incidencias'], detail: `${h} h · S/ ${money(c)} · la incidencia asociada se cierra` }
+        {
+          refreshKeys: ['ordenesTrabajo', 'incidencias', 'gastos'],
+          detail: `${h} h · S/ ${money(c)} · la incidencia se cierra${c > 0 ? ' y el gasto queda pendiente de aprobación' : ''}`,
+        }
       );
     },
     /** Las notas de la solicitud no se almacenan: la requisición guarda artículo, cantidad y estado. */
@@ -671,6 +722,27 @@ export function createWriteActions(ctx) {
             modulo_origen: 'Almacén',
           }),
         { refreshKeys: ['inventario'] }
+      );
+    },
+
+    async transferInventory(inventoryItemId, quantity, reference, sourceWarehouseId, destinationWarehouseId) {
+      const qty = Number(quantity);
+      if (!(qty > 0)) return fail('Cantidad inválida', 'La cantidad debe ser mayor a cero.');
+      if (!sourceWarehouseId || !destinationWarehouseId || sourceWarehouseId === destinationWarehouseId) {
+        return fail('Almacenes inválidos', 'Selecciona almacenes de origen y destino diferentes.');
+      }
+      const motivo = String(reference ?? '').trim();
+      if (motivo.length < 5) return fail('Motivo requerido', 'Ingresa una referencia de al menos 5 caracteres.');
+      return run(
+        'Transferencia de almacén completada',
+        () => post('/m3/inventario/transferencias', {
+          id_articulo: inventoryItemId,
+          id_almacen_origen: sourceWarehouseId,
+          id_almacen_destino: destinationWarehouseId,
+          cantidad: qty,
+          motivo,
+        }),
+        { refreshKeys: ['inventario'], detail: `${qty} unidades transferidas` }
       );
     },
 
@@ -809,22 +881,82 @@ export function createWriteActions(ctx) {
       const accountId = (st.folios ?? []).find((f) => f.reservationId === reservation?.id)?.id;
       const roomCharge = input.paymentMode === 'Cargo a Habitación';
       if (roomCharge && !accountId) return fail('Sin cuenta para cargar', 'La estadía no tiene un folio abierto.');
+      let directPayment = null;
+      if (!roomCharge) {
+        const total = Number(input.quantity) * Number(request.unitPrice || 0);
+        const resolved = directPaymentPayload(input.payment, total);
+        if (resolved.error) return fail(resolved.error[0], resolved.error[1]);
+        directPayment = resolved.data;
+      }
       return run(
         'Solicitud completada y consumo generado',
-        () => post(`/m3/solicitudes-servicio/${encodeURIComponent(request.id)}/completar`, {
-          cantidad_prestada: Number(input.quantity),
-          forma_cobro: roomCharge ? 'cargo a la habitación' : 'pago directo',
-          id_cuenta_cobro_externa: roomCharge ? accountId : undefined,
-        }),
-        { refreshKeys: ['consumos'], detail: roomCharge ? 'Cargo a habitación' : 'Pago directo' }
+        async () => {
+          const completed = await post(`/m3/solicitudes-servicio/${encodeURIComponent(request.id)}/completar`, {
+            cantidad_prestada: Number(input.quantity),
+            forma_cobro: roomCharge ? 'cargo a la habitación' : 'pago directo',
+            id_cuenta_cobro_externa: roomCharge ? accountId : undefined,
+            ...(directPayment || {}),
+          });
+          const consumptionId = completed?.data?.numero_consumo ?? completed?.numero_consumo;
+          if (!consumptionId) throw new Error('El servidor no devolvió el consumo generado.');
+          const confirmation = await post(`/m3/consumos/${encodeURIComponent(consumptionId)}/confirmar`);
+          return roomCharge
+            ? completed
+            : {
+                receipt: directPaymentReceipt({
+                  code: consumptionId,
+                  source: request.serviceName || request.name || 'Servicio complementario',
+                  total: Number(input.quantity) * Number(request.unitPrice || 0),
+                  paymentData: directPayment,
+                  confirmation,
+                }),
+              };
+        },
+        { refreshKeys: ['consumos', 'inventario', 'turnos'], detail: roomCharge ? 'Cargo a habitación registrado' : 'Pago directo registrado' }
       );
     },
 
-    async confirmConsumption(id) {
+    async confirmConsumption(consumption, payment) {
+      const id = typeof consumption === 'string' ? consumption : consumption.id;
+      let paymentData = null;
+      if (typeof consumption !== 'string' && consumption.paymentMode === 'pago directo' && !consumption.paymentMethod) {
+        const resolved = directPaymentPayload(payment, consumption.total);
+        if (resolved.error) return fail(resolved.error[0], resolved.error[1]);
+        paymentData = resolved.data;
+      }
       return run(
         'Consumo confirmado',
-        () => post(`/m3/consumos/${encodeURIComponent(id)}/confirmar`),
-        { refreshKeys: ['inventario'], detail: id }
+        async () => {
+          if (paymentData && typeof consumption !== 'string') {
+            await put(`/m3/consumos/${encodeURIComponent(id)}`, {
+              forma_cobro: consumption.paymentMode,
+              ...paymentData,
+              items: consumption.items.map((item) => ({
+                id_item_catalogo: item.id,
+                cantidad: Number(item.quantity),
+              })),
+            });
+          }
+          const confirmation = await post(`/m3/consumos/${encodeURIComponent(id)}/confirmar`);
+          if (typeof consumption !== 'string' && consumption.paymentMode === 'pago directo') {
+            const storedPayment = paymentData || {
+              medio_pago_directo: consumption.paymentMethod,
+              monto_recibido: consumption.receivedAmount || consumption.total,
+              referencia_pago: consumption.paymentReference,
+            };
+            return {
+              receipt: directPaymentReceipt({
+                code: id,
+                source: consumption.source || consumption.posName || 'POS',
+                total: consumption.total,
+                paymentData: storedPayment,
+                confirmation,
+              }),
+            };
+          }
+          return confirmation;
+        },
+        { refreshKeys: ['inventario', 'consumos', 'turnos'], detail: id }
       );
     },
 
@@ -841,6 +973,10 @@ export function createWriteActions(ctx) {
         () => put(`/m3/consumos/${encodeURIComponent(consumption.id)}`, {
           forma_cobro: consumption.paymentMode,
           id_cuenta_cobro_externa: consumption.accountId || undefined,
+          medio_pago_directo: consumption.paymentMethod || undefined,
+          id_turno_caja_externo: consumption.paymentShiftId || undefined,
+          referencia_pago: consumption.paymentReference || undefined,
+          monto_recibido: consumption.receivedAmount ? money(consumption.receivedAmount) : undefined,
           items,
         }),
         { detail: consumption.id }
@@ -865,8 +1001,8 @@ export function createWriteActions(ctx) {
 
     /**
      * Venta POS. Restaurante, Bar y Room Service generan una comanda (se prepara y se entrega);
-     * Minibar y servicios complementarios generan un consumo (se confirma). Si los ítems pertenecen
-     * a varios puntos de venta se crea un documento por cada uno, porque el servidor exige uno solo.
+     * Minibar y servicios complementarios generan un consumo y lo confirman. Cada operación admite
+     * un solo punto de venta para evitar cobros parciales difíciles de reintentar de forma segura.
      */
     async createPOSOrder(input) {
       const st = s();
@@ -912,12 +1048,23 @@ export function createWriteActions(ctx) {
         list.push({ id_item_catalogo: l.item.id, cantidad: l.qty });
         byPos.set(l.item.posId, list);
       }
+      if (byPos.size !== 1) {
+        return fail('Un solo punto de venta por operación', 'Registra por separado los productos que pertenecen a distintos puntos de venta para evitar cobros parciales o duplicados.');
+      }
+      let directPayment = null;
+      if (!isComanda && forma === 'pago directo') {
+        const total = lines.reduce((sum, line) => sum + line.qty * Number(line.item.price || 0), 0);
+        const resolved = directPaymentPayload(input.payment, total);
+        if (resolved.error) return fail(resolved.error[0], resolved.error[1]);
+        directPayment = resolved.data;
+      }
 
       const label = isComanda ? 'Comanda registrada' : 'Consumo registrado';
       return run(
         label,
         async () => {
           let created = 0;
+          let receipt = null;
           for (const [posId, items] of byPos) {
             try {
               if (isComanda) {
@@ -926,16 +1073,30 @@ export function createWriteActions(ctx) {
                   modalidad: isRoomService || isRoomCharge ? 'habitación' : 'mesa',
                   id_mesa: usesTable ? table.id : undefined,
                   id_estadia_externa: stayId || undefined,
+                  forma_cobro_programada: forma,
                   items,
                 });
               } else {
-                await post('/m3/consumos', {
+                const createdConsumption = await post('/m3/consumos', {
                   id_punto_venta: posId,
                   forma_cobro: forma,
                   id_estadia_externa: stayId || undefined,
                   id_cuenta_cobro_externa: forma === 'cargo a la habitación' ? accountId : undefined,
+                  ...(directPayment || {}),
                   items,
                 });
+                const consumptionId = createdConsumption?.data?.numero_consumo ?? createdConsumption?.numero_consumo;
+                if (!consumptionId) throw new Error('El servidor no devolvió el identificador del consumo.');
+                const confirmation = await post(`/m3/consumos/${encodeURIComponent(consumptionId)}/confirmar`);
+                if (forma === 'pago directo') {
+                  receipt = directPaymentReceipt({
+                    code: consumptionId,
+                    source: input.source,
+                    total: lines.reduce((sum, line) => sum + line.qty * Number(line.item.price || 0), 0),
+                    paymentData: directPayment,
+                    confirmation,
+                  });
+                }
               }
               created += 1;
             } catch (e) {
@@ -946,10 +1107,13 @@ export function createWriteActions(ctx) {
               throw e;
             }
           }
+          return receipt ? { receipt } : undefined;
         },
         {
-          refreshKeys: ['comandas', 'consumos'],
-          detail: forma === 'cargo a la habitación' ? 'Se cargará a la cuenta de la habitación al entregarse' : 'Pago directo',
+          refreshKeys: ['comandas', 'consumos', 'turnos'],
+          detail: forma === 'cargo a la habitación'
+            ? 'Se cargará a la cuenta de la habitación al entregarse'
+            : isComanda ? 'El pago se completará al entregar la comanda' : 'Pago directo registrado',
         }
       );
     },
@@ -958,7 +1122,7 @@ export function createWriteActions(ctx) {
      * Comanda: pendiente → en preparación → lista → entregada (al entregar se crea el consumo).
      * Consumo: por confirmar → confirmado. Se ejecutan los pasos intermedios que falten.
      */
-    async updatePOSOrderStatus(orderId, target) {
+    async updatePOSOrderStatus(orderId, target, payment) {
       const order = (s().posOrders ?? []).find((o) => o.id === orderId);
       if (!order) return fail('Pedido no encontrado', 'Actualiza la página e inténtalo de nuevo.');
       const enc = encodeURIComponent(order.id);
@@ -979,13 +1143,15 @@ export function createWriteActions(ctx) {
       // Datos de cobro, solo si se va a entregar
       let delivery = null;
       if (goal >= 3) {
-        if (order.stayId) {
+        if (order.paymentMode === 'pago directo' || (!order.paymentMode && !order.stayId)) {
+          const resolved = directPaymentPayload(payment, order.total);
+          if (resolved.error) return fail(resolved.error[0], resolved.error[1]);
+          delivery = { forma_cobro: 'pago directo', ...resolved.data };
+        } else if (order.stayId) {
           const res = (s().reservations ?? []).find((r) => r.details.some((d) => d.stayId === order.stayId));
           const account = (s().folios ?? []).find((f) => f.reservationId === res?.id);
           if (!account) return fail('Sin cuenta para cargar', 'No se encontró el folio abierto de la estadía de esta comanda.');
           delivery = { forma_cobro: 'cargo a la habitación', id_cuenta_cobro_externa: account.id };
-        } else {
-          delivery = { forma_cobro: 'pago directo' };
         }
       }
 
@@ -993,13 +1159,29 @@ export function createWriteActions(ctx) {
         goal >= 3 ? 'Comanda entregada' : goal === 2 ? 'Comanda lista' : 'Preparación iniciada',
         async () => {
           let cur = from;
+          let receipt = null;
           if (cur < 1 && goal >= 1) { await post(`/m3/comandas/${enc}/iniciar-preparacion`); cur = 1; }
           if (cur < 2 && goal >= 2) { await post(`/m3/comandas/${enc}/marcar-lista`); cur = 2; }
-          if (cur < 3 && goal >= 3) await post(`/m3/comandas/${enc}/entregar`, delivery);
+          if (cur < 3 && goal >= 3) {
+            const delivered = await post(`/m3/comandas/${enc}/entregar`, delivery);
+            const consumptionId = delivered?.data?.numero_consumo ?? delivered?.numero_consumo;
+            if (!consumptionId) throw new Error('La entrega no devolvió el consumo generado.');
+            const confirmation = await post(`/m3/consumos/${encodeURIComponent(consumptionId)}/confirmar`);
+            if (delivery?.forma_cobro === 'pago directo') {
+              receipt = directPaymentReceipt({
+                code: consumptionId,
+                source: order.source || order.posName || 'Comanda',
+                total: order.total,
+                paymentData: delivery,
+                confirmation,
+              });
+            }
+          }
+          return receipt ? { receipt } : undefined;
         },
         {
-          refreshKeys: ['comandas', 'consumos'],
-          detail: delivery ? (delivery.forma_cobro === 'pago directo' ? 'Pago directo' : 'Cargo a la habitación (consumo por confirmar)') : undefined,
+          refreshKeys: ['comandas', 'consumos', 'inventario', 'turnos'],
+          detail: delivery ? (delivery.forma_cobro === 'pago directo' ? 'Pago directo confirmado' : 'Cargo registrado en la cuenta de la habitación') : undefined,
         }
       );
     },
@@ -1226,6 +1408,50 @@ export function createWriteActions(ctx) {
       );
     },
 
+    async exportOperationalReport(format, fromDate, toDate) {
+      const formato = String(format ?? '').toUpperCase();
+      if (!['PDF', 'CSV'].includes(formato)) return fail('Formato inválido', 'Selecciona PDF o CSV.');
+      const result = await run(
+        `Reporte ${formato} generado`,
+        () => post('/m3/reportes/operacional/exportar', {
+          formato,
+          fecha_desde: fromDate,
+          fecha_hasta: toDate,
+        }),
+        { detail: `${fromDate} a ${toDate}` }
+      );
+      if (!result?.ok) return result;
+      const binary = atob(result.data.contenido_base64);
+      const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+      const blob = new Blob([bytes], { type: result.data.content_type });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = result.data.nombre_archivo;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1_000);
+      return result;
+    },
+
+    async retryExternalIntegration(id, reason) {
+      const motivo = String(reason ?? '').trim();
+      if (motivo.length < 3) return fail('Motivo requerido', 'Indica el motivo del reintento.');
+      return run(
+        'Integración reintentada',
+        () => post(`/m3/integraciones/${encodeURIComponent(id)}/reintentar`, { motivo }),
+        { detail: motivo }
+      );
+    },
+
+    async resolveExternalIntegration(id, resolution) {
+      const resolucion = String(resolution ?? '').trim();
+      if (resolucion.length < 3) return fail('Resolución requerida', 'Describe cómo se resolvió la integración.');
+      return run(
+        'Integración resuelta manualmente',
+        () => post(`/m3/integraciones/${encodeURIComponent(id)}/resolver`, { resolucion }),
+        { detail: resolucion }
+      );
+    },
+
     /** Alta de artículo de almacén; con stock inicial se crea su primer lote y su movimiento. */
     async upsertInventoryItem(i) {
       const nombre = String(i.name ?? '').trim();
@@ -1308,14 +1534,15 @@ export function createWriteActions(ctx) {
     async fulfillSupplyRequisition(reqId) {
       const req = (s().supplyRequisitions ?? []).find((r) => r.id === reqId);
       if (!req) return fail('Requisición no encontrada', 'Actualiza la página e inténtalo de nuevo.');
-      const cantidad = Math.min(req.quantity, req.stock);
+      const pendiente = Number(req.remainingQuantity ?? req.quantity);
+      const cantidad = Math.min(pendiente, req.stock);
       if (!(cantidad > 0)) {
         return fail('Sin stock en almacén', `No hay ${req.itemName} disponible. Genera una orden de compra o rechaza la requisición.`);
       }
       return run(
-        cantidad < req.quantity ? 'Requisición despachada parcialmente' : 'Requisición despachada',
+        cantidad < pendiente ? 'Requisición despachada parcialmente' : 'Requisición despachada',
         () => post(`/m3/requisiciones/${encodeURIComponent(req.id)}/atender`, { cantidad }),
-        { refreshKeys: ['requisiciones', 'inventario', 'insumos'], detail: `${cantidad} de ${req.quantity} ${req.unit} de ${req.itemName}` }
+        { refreshKeys: ['requisiciones', 'inventario', 'insumos'], detail: `${cantidad} de ${pendiente} pendientes ${req.unit} de ${req.itemName}` }
       );
     },
 
@@ -1366,8 +1593,22 @@ export function createWriteActions(ctx) {
             id_turno_caja: shift.id,
             monto: money(amount),
             medio_pago: medio,
+            referencia_pago: reference || undefined,
           }),
         { refreshKeys: ['cuentas', 'turnos'], detail: `S/ ${money(amount)} · ${titleCase(medio)}${reference ? ` · ${reference}` : ''}` }
+      );
+    },
+
+    async voidFolioPayment(paymentId, reason) {
+      const motivo = String(reason ?? '').trim();
+      if (motivo.length < 5) return fail('Motivo requerido', 'Indica un motivo de al menos 5 caracteres.');
+      return run(
+        'Cobro anulado',
+        () => post(`/m4/cobros/${encodeURIComponent(paymentId)}/anular`, { motivo }),
+        {
+          refreshKeys: ['cuentas', 'turnos'],
+          detail: `Se restauró el saldo del folio · ${motivo}`,
+        }
       );
     },
 
@@ -1379,29 +1620,121 @@ export function createWriteActions(ctx) {
       );
     },
 
+    async reopenFolioForAdjustment(folioId, reason) {
+      const motivo = String(reason ?? '').trim();
+      if (motivo.length < 5) return fail('Motivo requerido', 'Indica un motivo de al menos 5 caracteres.');
+      return run(
+        'Folio reabierto en modo ajuste',
+        () => post(`/m4/cuentas/${encodeURIComponent(folioId)}/reabrir-ajuste`, { motivo }),
+        { refreshKeys: ['cuentas'], detail: motivo }
+      );
+    },
+
+    async closeAdjustedFolio(folioId, reason) {
+      const motivo = String(reason ?? '').trim();
+      if (motivo.length < 5) return fail('Motivo requerido', 'Indica un motivo de al menos 5 caracteres.');
+      return run(
+        'Folio de ajuste cerrado',
+        () => post(`/m4/cuentas/${encodeURIComponent(folioId)}/cerrar-ajuste`, { motivo }),
+        { refreshKeys: ['cuentas'], detail: motivo }
+      );
+    },
+
     async issueInvoice(input) {
-      if (!input.folioId) return fail('Folio requerido', 'Selecciona el folio que se facturará.');
+      if (!input.folioId && !input.consumptionCode) {
+        return fail('Origen requerido', 'Selecciona el folio o el pago directo que se facturará.');
+      }
       const total = (input.items ?? []).reduce((acc, i) => acc + Number(i.amount || 0), 0);
       if (!(total > 0)) return fail('Importe inválido', 'El importe a facturar debe ser mayor a cero.');
       const isFactura = /factura/i.test(input.type);
       const tipo = isFactura ? 'FACTURA' : 'BOLETA';
       const doc = String(input.customerDoc ?? '').trim();
-      const tipoDoc = isFactura ? 'RUC' : /^\d{8}$/.test(doc) ? 'DNI' : 'CE';
+      const tipoDoc = isFactura ? 'RUC' : input.documentType || (/^\d{8}$/.test(doc) ? 'DNI' : 'CE');
+      if (tipoDoc === 'RUC' && !/^\d{11}$/.test(doc)) return fail('RUC inválido', 'El RUC debe contener exactamente 11 dígitos.');
+      if (tipoDoc === 'DNI' && !/^\d{8}$/.test(doc)) return fail('DNI inválido', 'El DNI debe contener exactamente 8 dígitos.');
+      if (String(input.customerName ?? '').trim().length < 2) return fail('Cliente requerido', 'Ingresa el nombre o razón social del cliente.');
       const lastSeries = (s().invoices ?? []).find((i) => i.type === titleCase(tipo))?.series;
       const serie = lastSeries || (isFactura ? 'F001' : 'B001');
       return run(
         `${titleCase(tipo)} emitida`,
         () =>
           post('/m4/comprobantes', {
-            id_cuenta: input.folioId,
+            id_cuenta: input.folioId || undefined,
+            numero_consumo_origen: input.consumptionCode || undefined,
             tipo,
             serie,
             tipo_documento_cliente: tipoDoc,
             numero_documento_cliente: doc,
             razon_social_cliente: input.customerName,
+            direccion_cliente: input.address || undefined,
+            id_consulta_identidad: input.identityLookupId || undefined,
+            aceptar_condicion_no_habido: Boolean(input.acceptNotFoundCondition),
             operacion_gravada: money(total / 1.18),
+            total_operacion: money(total),
           }),
         { refreshKeys: ['comprobantes', 'cuentas'], detail: `Serie ${serie} · total S/ ${money(total)}` }
+      );
+    },
+
+    async lookupOfficialIdentity(documentType, documentNumber) {
+      const tipo = String(documentType ?? '').trim().toUpperCase();
+      const numero = String(documentNumber ?? '').trim();
+      if (tipo === 'RUC' && !/^\d{11}$/.test(numero)) {
+        return fail('RUC inválido', 'El RUC debe contener exactamente 11 dígitos.');
+      }
+      if (tipo === 'DNI' && !/^\d{8}$/.test(numero)) {
+        return fail('DNI inválido', 'El DNI debe contener exactamente 8 dígitos.');
+      }
+      if (!['RUC', 'DNI'].includes(tipo)) {
+        return fail('Consulta no disponible', 'La consulta oficial está disponible para RUC y DNI.');
+      }
+      return run(
+        `${tipo} validado`,
+        () => post('/m4/identidad/consultar', { tipo_documento: tipo, numero_documento: numero }),
+        { detail: 'La identidad fue contrastada con el proveedor oficial configurado.' }
+      );
+    },
+
+    async sendInvoiceToSunat(invoiceId) {
+      return run(
+        'Respuesta tributaria registrada',
+        () => post(`/m4/comprobantes/${encodeURIComponent(invoiceId)}/enviar-sunat`, {}),
+        { refreshKeys: ['comprobantes'], detail: 'La respuesta corresponde al proveedor OSE/SUNAT configurado.' }
+      );
+    },
+
+    async correctRejectedInvoice(invoiceId, input) {
+      const reason = String(input.reason ?? '').trim();
+      if (reason.length < 5) return fail('Motivo requerido', 'Describe la corrección con al menos 5 caracteres.');
+      return run(
+        'Comprobante preparado para reenvío',
+        () => post(`/m4/comprobantes/${encodeURIComponent(invoiceId)}/corregir-rechazo-sunat`, {
+          motivo_correccion: reason,
+          tipo_documento_cliente: input.documentType,
+          numero_documento_cliente: String(input.customerDoc ?? '').trim(),
+          razon_social_cliente: String(input.customerName ?? '').trim(),
+          direccion_cliente: String(input.address ?? '').trim() || null,
+        }),
+        {
+          refreshKeys: ['comprobantes'],
+          detail: 'Se conservaron serie, correlativo e importes; el documento quedó pendiente de reenvío.',
+        }
+      );
+    },
+
+    async sendInvoiceEmail(invoiceId, email) {
+      return run(
+        'Comprobante enviado por correo',
+        () => post(`/m4/comprobantes/${encodeURIComponent(invoiceId)}/enviar-correo`, { correo_destino: String(email).trim() }),
+        { refreshKeys: ['comprobantes'], detail: `Destino: ${String(email).trim()}` }
+      );
+    },
+
+    async sendAccountStatementEmail(accountId, email) {
+      return run(
+        'Estado de cuenta enviado por correo',
+        () => post(`/m4/cuentas/${encodeURIComponent(accountId)}/enviar-estado-cuenta`, { correo_destino: String(email).trim() }),
+        { refreshKeys: ['cuentas'], detail: `Destino: ${String(email).trim()}` }
       );
     },
 
@@ -1414,12 +1747,16 @@ export function createWriteActions(ctx) {
       });
     },
 
-    async closeCashShift(countedBalance) {
+    async closeCashShift(input) {
       const shift = openShift();
       if (!shift) return fail('Sin turno abierto', 'No hay un turno de caja abierto.');
-      return run('Turno de caja cerrado', () => post(`/m4/turnos-caja/${shift.id}/cerrar`, { saldo_final: money(countedBalance) }), {
+      return run('Turno de caja cerrado', () => post(`/m4/turnos-caja/${shift.id}/cerrar`, {
+        saldo_final: money(input.countedBalance),
+        justificacion_diferencia: input.justification || undefined,
+        motivo_excepcion: input.exceptionReason || undefined,
+      }), {
         refreshKeys: ['turnos'],
-        detail: `Arqueo S/ ${money(countedBalance)}`,
+        detail: `Arqueo S/ ${money(input.countedBalance)}`,
       });
     },
 
@@ -1444,23 +1781,78 @@ export function createWriteActions(ctx) {
       );
     },
 
+    async decideOperatingExpense(expenseId, decision, reason = '') {
+      const action = decision === 'APROBADO' ? 'aprobar' : 'rechazar';
+      const motivo = String(reason ?? '').trim();
+      if (decision === 'RECHAZADO' && motivo.length < 5) {
+        return fail('Motivo requerido', 'Explica el rechazo con al menos 5 caracteres.');
+      }
+      return run(
+        decision === 'APROBADO' ? 'Gasto aprobado' : 'Gasto rechazado',
+        () => post(`/m4/gastos/${encodeURIComponent(expenseId)}/${action}`, { motivo: motivo || undefined }),
+        { refreshKeys: ['gastos'], detail: motivo || 'Decisión registrada' }
+      );
+    },
+
+    async reviewFinancialAlert(alertId, classification, justification) {
+      const reason = String(justification ?? '').trim();
+      if (reason.length < 5) return fail('Justificación requerida', 'Describe la decisión con al menos 5 caracteres.');
+      return run(
+        'Alerta financiera revisada',
+        () => post(`/m4/alertas/${encodeURIComponent(alertId)}/decidir`, {
+          clasificacion: classification,
+          justificacion: reason,
+        }),
+        { refreshKeys: [], detail: reason }
+      );
+    },
+
     /** Anulación total: el servidor emite la nota de crédito y marca el comprobante como anulado en una sola transacción. */
     async voidInvoice(invoiceId, reason) {
       const motivo = String(reason ?? '').trim();
       if (motivo.length < 5) return fail('Motivo requerido', 'Indica el motivo de la anulación (mínimo 5 caracteres).');
       return run(
-        'Comprobante anulado con nota de crédito',
+        'Nota de crédito emitida',
         () => post(`/m4/comprobantes/${encodeURIComponent(invoiceId)}/anular`, { motivo_nota: motivo.slice(0, 250) }),
-        { refreshKeys: ['comprobantes'], detail: motivo }
+        { refreshKeys: ['comprobantes'], detail: 'La anulación quedará efectiva cuando SUNAT/OSE acepte la nota.' }
       );
     },
 
-    async registerReceivablePayment(receivableId, amount, note) {
-      if (!(Number(amount) > 0)) return fail('Monto inválido', 'El pago debe ser mayor a cero.');
+    async registerReceivablePayment(receivableId, input) {
+      const shift = openShift();
+      if (!shift) return fail('Sin turno de caja abierto', 'Abre un turno de caja antes de registrar la cobranza.');
+      if (!(Number(input.amount) > 0)) return fail('Monto inválido', 'El pago debe ser mayor a cero.');
+      const medio = paymentMethodCode(input.method);
+      if (!medio) return fail('Medio de pago no soportado', 'Selecciona un medio de pago válido.');
+      if (medio !== 'EFECTIVO' && !String(input.reference ?? '').trim()) {
+        return fail('Referencia requerida', 'Los pagos distintos de efectivo requieren un número de operación.');
+      }
       return run(
         'Pago registrado en cuenta por cobrar',
-        () => post(`/m4/cuentas-por-cobrar/${encodeURIComponent(receivableId)}/pagos`, { monto: money(amount), nota: note || null }),
-        { refreshKeys: ['cxc'], detail: `S/ ${money(amount)}` }
+        () => post(`/m4/cuentas-por-cobrar/${encodeURIComponent(receivableId)}/pagos`, {
+          monto: money(input.amount),
+          id_turno_caja: shift.id,
+          medio_pago: medio,
+          referencia_pago: input.reference || undefined,
+          clave_idempotencia: input.idempotencyKey,
+          nota: input.note || null,
+        }),
+        { refreshKeys: ['cxc', 'turnos'], detail: `S/ ${money(input.amount)} · ${titleCase(medio)}` }
+      );
+    },
+
+    async addReceivableFollowUp(receivableId, input) {
+      const result = String(input.result ?? '').trim();
+      if (result.length < 5) return fail('Resultado requerido', 'Describe el resultado de la gestión con al menos 5 caracteres.');
+      return run(
+        'Seguimiento registrado',
+        () => post(`/m4/cuentas-por-cobrar/${encodeURIComponent(receivableId)}/seguimientos`, {
+          canal: input.channel,
+          resultado: result,
+          compromiso_pago: input.paymentCommitment || undefined,
+          proxima_gestion: input.nextActionDate || undefined,
+        }),
+        { refreshKeys: ['cxc'], detail: `${input.channel} · ${result}` }
       );
     },
 

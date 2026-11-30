@@ -28,6 +28,202 @@
     </form>
   </template>
 
+  <template data-tpl="modal-anular-cobro">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-subtle text-xs stack-xs">
+        <strong class="text-navy">Efecto de la anulación</strong>
+        <span data-ref="summary"></span>
+        <span data-ref="effect-detail">El cobro se conservará como anulado, el importe volverá al saldo pendiente del folio y dejará de formar parte del turno abierto.</span>
+      </div>
+      <div>
+        <label class="field-label">Motivo de anulación</label>
+        <textarea class="input-control" rows="3" minlength="5" maxlength="500" required
+          placeholder="Ej. Cobro duplicado confirmado por caja" data-ref="reason"></textarea>
+        <div class="text-11 text-slate-500 mt-1">Mínimo 5 caracteres. Este motivo quedará en el historial de auditoría.</div>
+      </div>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-danger" data-ref="submit-btn">Confirmar anulación</button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-anular-comprobante">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-subtle text-xs stack-xs">
+        <strong class="text-navy">Se emitirá una nota de crédito por el importe total</strong>
+        <span data-ref="summary"></span>
+        <span>El comprobante original se marcará como anulado únicamente cuando SUNAT/OSE acepte la nota de crédito. Esta acción fiscal no devuelve dinero ni revierte el cobro automáticamente.</span>
+      </div>
+      <div>
+        <label class="field-label">Motivo de la nota de crédito</label>
+        <textarea class="input-control" rows="3" minlength="5" maxlength="250" required
+          placeholder="Ej. Anulación de la operación por cobro duplicado" data-ref="reason"></textarea>
+        <div class="text-11 text-slate-500 mt-1">Mínimo 5 caracteres. El motivo aparecerá en la trazabilidad del documento.</div>
+      </div>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-danger" data-ref="submit-btn">Emitir nota de crédito</button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-corregir-rechazo-sunat">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-warning-soft text-xs stack-xs">
+        <strong class="text-navy">Corrección de comprobante rechazado</strong>
+        <span data-ref="summary"></span>
+        <span>La serie, el correlativo y los importes permanecerán sin cambios. Se generará nuevamente el XML con los datos corregidos.</span>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label class="field-label">Tipo de documento</label>
+          <select class="select-control" data-ref="document-type">
+            <option value="DNI">DNI</option>
+            <option value="RUC">RUC</option>
+            <option value="CE">Carné de extranjería</option>
+            <option value="PAS">Pasaporte</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Número de documento</label>
+          <input class="input-control font-mono" required maxlength="20" data-ref="customer-doc" />
+        </div>
+        <div>
+          <label class="field-label">Cliente / Razón social</label>
+          <input class="input-control" required maxlength="200" data-ref="customer-name" />
+        </div>
+        <div>
+          <label class="field-label">Dirección</label>
+          <input class="input-control" maxlength="250" data-ref="address" />
+        </div>
+      </div>
+      <div>
+        <label class="field-label">Motivo y detalle de la corrección</label>
+        <textarea class="input-control" rows="3" minlength="5" maxlength="500" required
+          placeholder="Ej. Se corrigió el RUC informado por el cliente" data-ref="reason"></textarea>
+      </div>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-primary" data-ref="submit-btn">Guardar y habilitar reenvío</button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-enviar-documento-correo">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-subtle text-xs stack-xs">
+        <strong class="text-navy" data-ref="document-title"></strong>
+        <span data-ref="attachment-detail"></span>
+      </div>
+      <div>
+        <label class="field-label">Correo de destino</label>
+        <input type="email" class="input-control" required maxlength="150"
+          placeholder="cliente@correo.com" data-ref="email" />
+      </div>
+      <p class="text-11 text-slate-500">El resultado, los reintentos y cualquier error del proveedor quedarán registrados.</p>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-primary" data-ref="submit-btn">Enviar documento</button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-ajuste-folio">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-subtle text-xs stack-xs">
+        <strong class="text-navy" data-ref="effect-title"></strong>
+        <span data-ref="summary"></span>
+        <span data-ref="effect-detail"></span>
+      </div>
+      <div>
+        <label class="field-label" data-ref="reason-label">Motivo</label>
+        <textarea class="input-control" rows="3" minlength="5" maxlength="500" required data-ref="reason"></textarea>
+      </div>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-primary" data-ref="submit-btn"></button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-pago-cxc">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-subtle text-xs stack-xs">
+        <strong class="text-navy">Registrar cobranza en el turno de caja abierto</strong>
+        <span data-ref="summary"></span>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label class="field-label">Monto (S/)</label>
+          <input type="number" min="0.01" step="0.01" class="input-control font-mono" required data-ref="amount" />
+        </div>
+        <div>
+          <label class="field-label">Medio de pago</label>
+          <select class="select-control" data-ref="method">
+            <option value="Efectivo">Efectivo</option><option value="Tarjeta">Tarjeta</option>
+            <option value="Transferencia">Transferencia</option><option value="Yape / Plin">Yape / Plin</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <label class="field-label">Referencia / N° de operación</label>
+        <input class="input-control font-mono" maxlength="100" data-ref="reference" />
+      </div>
+      <div>
+        <label class="field-label">Nota de seguimiento</label>
+        <input class="input-control" maxlength="200" placeholder="Ej. Abono correspondiente a noviembre" data-ref="note" />
+      </div>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-teal" data-ref="submit-btn">Confirmar cobranza</button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-abrir-caja">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-subtle text-xs stack-xs">
+        <strong class="text-navy">Inicio de turno</strong>
+        <span data-ref="shift-label"></span>
+      </div>
+      <div>
+        <label class="field-label">Fondo inicial contado (S/)</label>
+        <input type="number" min="0" step="0.01" class="input-control font-mono" required data-ref="opening-balance" />
+      </div>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-teal" data-ref="submit-btn">Abrir turno</button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-cerrar-caja">
+    <form class="stack-md">
+      <div class="grid-2">
+        <div class="p-3 border rounded-md bg-subtle text-xs stack-xs">
+          <span class="text-slate-500">Saldo esperado</span><strong class="font-mono text-navy" data-ref="expected"></strong>
+        </div>
+        <div class="p-3 border rounded-md bg-subtle text-xs stack-xs">
+          <span class="text-slate-500">Diferencia</span><strong class="font-mono" data-ref="difference"></strong>
+        </div>
+      </div>
+      <div>
+        <label class="field-label">Efectivo contado al cierre (S/)</label>
+        <input type="number" min="0" step="0.01" class="input-control font-mono" required data-ref="counted" />
+      </div>
+      <div class="stack-md hidden" data-ref="variance-fields">
+        <div class="p-3 border rounded-md bg-warning-soft text-xs" data-ref="authorization-note"></div>
+        <div><label class="field-label">Explicación del descuadre</label><textarea rows="2" minlength="5" maxlength="250" class="input-control" data-ref="justification"></textarea></div>
+        <div><label class="field-label">Motivo de autorización excepcional</label><textarea rows="2" minlength="5" maxlength="250" class="input-control" data-ref="exception-reason"></textarea></div>
+      </div>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-danger" data-ref="submit-btn">Confirmar cierre</button>
+      </div>
+    </form>
+  </template>
+
   <template data-tpl="modal-comprobante">
     <form class="stack-md">
       <div class="grid-2">
@@ -36,10 +232,9 @@
           <select class="select-control" data-ref="type">
             <option value="Boleta">Boleta</option>
             <option value="Factura">Factura</option>
-            <option value="Nota de Crédito">Nota de Crédito</option>
           </select>
         </div>
-        <div>
+        <div data-ref="folio-wrap">
           <label class="field-label">Folio vinculado</label>
           <select class="select-control" data-ref="folio"></select>
         </div>
@@ -48,10 +243,26 @@
           <input class="input-control" required data-ref="customer-name" />
         </div>
         <div>
-          <label class="field-label">DNI / RUC</label>
-          <input class="input-control font-mono" required data-ref="customer-doc" />
+          <label class="field-label">Tipo de documento</label>
+          <select class="select-control" data-ref="document-type"></select>
+        </div>
+        <div>
+          <label class="field-label">Número de documento</label>
+          <div class="row-wrap">
+            <input class="input-control font-mono flex-1" required data-ref="customer-doc" />
+            <button type="button" class="btn btn-outline" data-ref="identity-lookup-btn">Consultar</button>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Dirección fiscal</label>
+          <input class="input-control" maxlength="250" data-ref="address" />
         </div>
       </div>
+      <div class="hidden p-3 border rounded-md bg-subtle text-xs stack-xs" data-ref="identity-result"></div>
+      <label class="hidden p-3 border rounded-md bg-warning-soft text-xs" data-ref="not-found-wrap">
+        <input type="checkbox" data-ref="accept-not-found" />
+        Reconozco que el contribuyente figura como NO HABIDO y deseo continuar bajo responsabilidad del operador.
+      </label>
       <div class="grid-2">
         <div>
           <label class="field-label">Glosa</label>
@@ -157,12 +368,8 @@
           <label class="field-label">Monto (S/)</label>
           <input type="number" step="0.5" min="1" class="input-control font-mono" data-ref="amount" />
         </div>
-        <div>
-          <label class="field-label">Estado</label>
-          <select class="select-control" data-ref="status">
-            <option value="Pagado">Pagado</option>
-            <option value="Pendiente">Pendiente</option>
-          </select>
+        <div class="p-3 border rounded-md bg-subtle text-xs">
+          El gasto se registrará como <strong>Pendiente de aprobación</strong>. Otro responsable financiero deberá decidirlo.
         </div>
       </div>
       <div>
@@ -172,6 +379,85 @@
       <div class="row-wrap justify-end pt-2">
         <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
         <button type="submit" class="btn btn-primary">Registrar gasto</button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-decision-gasto">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-subtle text-xs stack-xs">
+        <strong data-ref="expense-summary"></strong>
+        <span data-ref="expense-detail"></span>
+      </div>
+      <div data-ref="reason-wrap">
+        <label class="field-label" data-ref="reason-label">Motivo</label>
+        <textarea rows="3" minlength="5" maxlength="500" class="input-control" data-ref="reason"></textarea>
+      </div>
+      <p class="text-xs text-slate-500">La decisión quedará vinculada al usuario de la sesión. Quien registró el gasto no puede decidirlo.</p>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn" data-ref="submit-btn"></button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-revision-alerta-financiera">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-warning-soft text-xs stack-xs">
+        <strong data-ref="alert-summary"></strong>
+        <span data-ref="alert-detail"></span>
+      </div>
+      <div>
+        <label class="field-label">Resultado de la revisión</label>
+        <select class="select-control" data-ref="classification">
+          <option value="CONFIRMADA">Anomalía confirmada</option>
+          <option value="JUSTIFICADA">Operación justificada</option>
+          <option value="FALSO_POSITIVO">Falso positivo</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Justificación de la decisión</label>
+        <textarea rows="3" minlength="5" maxlength="250" required class="input-control" data-ref="justification"></textarea>
+      </div>
+      <p class="text-xs text-slate-500">La revisión será definitiva y quedará vinculada al usuario de la sesión.</p>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-primary" data-ref="submit-btn">Guardar revisión</button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-seguimiento-cxc">
+    <form class="stack-md">
+      <div class="p-3 border rounded-md bg-subtle text-xs" data-ref="summary"></div>
+      <div class="stack-xs" data-ref="history"></div>
+      <div class="grid-2">
+        <div>
+          <label class="field-label">Canal de contacto</label>
+          <select class="select-control" data-ref="channel">
+            <option value="LLAMADA">Llamada</option>
+            <option value="CORREO">Correo</option>
+            <option value="WHATSAPP">WhatsApp</option>
+            <option value="PRESENCIAL">Presencial</option>
+            <option value="OTRO">Otro</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Compromiso de pago</label>
+          <input type="date" class="input-control" data-ref="payment-commitment" />
+        </div>
+        <div>
+          <label class="field-label">Próxima gestión</label>
+          <input type="date" class="input-control" data-ref="next-action" />
+        </div>
+      </div>
+      <div>
+        <label class="field-label">Resultado de la gestión</label>
+        <textarea rows="3" minlength="5" maxlength="500" required class="input-control" data-ref="result"></textarea>
+      </div>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-primary" data-ref="submit-btn">Guardar seguimiento</button>
       </div>
     </form>
   </template>
