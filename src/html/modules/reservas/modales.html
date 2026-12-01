@@ -113,6 +113,20 @@
         <label class="field-label">Solicitudes especiales</label>
         <textarea rows="2" class="textarea-control" placeholder="Piso alto, cama extra, traslado aeropuerto..." data-ref="specialRequests"></textarea>
       </div>
+      <div class="stack-sm" data-ref="companions-wrap">
+        <div class="row-between items-center">
+          <div>
+            <label class="field-label">Acompañantes</label>
+            <div class="text-11 text-slate-500">
+              Registra a cada adulto o niño adicional al huésped titular.
+            </div>
+            <div class="text-11 text-slate-500" data-ref="companions-count"></div>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" data-ref="add-companion-btn">Agregar</button>
+        </div>
+        <div class="stack-sm" data-ref="companions-list"></div>
+        <div class="text-11 text-slate-500" data-ref="companions-empty">Sin acompañantes registrados.</div>
+      </div>
       <div class="hidden" data-ref="reason-wrap">
         <label class="field-label">Motivo de modificación</label>
         <input class="input-control" minlength="5" maxlength="500" placeholder="Ej. Cambio de fechas solicitado por el huésped" data-ref="reason" />

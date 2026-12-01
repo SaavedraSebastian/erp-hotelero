@@ -210,6 +210,16 @@ export function renderReservasModule() {
     });
   }
 
+  /** Forma canónica de un acompañante tal como la consume la API. */
+  function normalizeCompanionInput(c) {
+    return {
+      tipoDocumento: c?.tipoDocumento || 'DNI',
+      numeroDocumento: c?.numeroDocumento || '',
+      nombres: c?.nombres || '',
+      apellidos: c?.apellidos || '',
+    };
+  }
+
   function openReservationModal(reservation = null) {
     const state = erpStore.state;
     if (!state) return;
@@ -231,6 +241,7 @@ export function renderReservasModule() {
       nightlyRate: editingReservation?.nightlyRate || defaultRoom?.baseRate || '',
       specialRequests: editingReservation?.specialRequests || '',
       reason: '',
+      companions: (editingReservation?.companions || []).map(normalizeCompanionInput),
     };
 
     openModal({
@@ -252,6 +263,118 @@ export function renderReservasModule() {
         const reqs = getRef(form, 'specialRequests');
         const reason = getRef(form, 'reason');
 
+        // --- Acompañantes: se capturan aquí y viajan con la reserva (máx. 10). ---
+        const DOC_TYPES = ['DNI', 'PAS', 'CE'];
+        const companionsList = getRef(form, 'companions-list');
+        const companionsEmpty = getRef(form, 'companions-empty');
+        const companionsCount = getRef(form, 'companions-count');
+        const companionsHint = () => {
+          const total = companionsList?.children.length ?? 0;
+          const expected = Math.max(
+            0,
+            Number(adults.value || formState.adults) + Number(children.value || formState.children) - 1
+          );
+          if (companionsEmpty) companionsEmpty.classList.toggle('hidden', total > 0);
+          if (companionsCount) {
+            companionsCount.textContent = `Registra ${expected} acompañante(s); llevas ${total}.`;
+          }
+          const addBtn = getRef(form, 'add-companion-btn');
+          if (addBtn) addBtn.disabled = total >= 10;
+        };
+        const readCompanions = () =>
+          [...(companionsList?.querySelectorAll('[data-companion]') ?? [])].map((row) => ({
+            tipoDocumento: row.querySelector('[data-field="tipo"]')?.value || 'DNI',
+            numeroDocumento: row.querySelector('[data-field="numero"]')?.value || '',
+            nombres: row.querySelector('[data-field="nombres"]')?.value || '',
+            apellidos: row.querySelector('[data-field="apellidos"]')?.value || '',
+          }));
+        const addCompanionRow = (value = {}) => {
+          if (!companionsList) return;
+          if (companionsList.children.length >= 10) {
+            erpStore.pushToast({
+              title: 'Límite de acompañantes',
+              detail: 'Solo se admiten hasta 10 acompañantes por reserva.',
+              type: 'warning',
+            });
+            return;
+          }
+          const row = h(
+            'div',
+            { className: 'card card-pad stack-sm', dataset: { companion: '1' } },
+            h(
+              'div',
+              { className: 'grid-4' },
+              h(
+                'div',
+                null,
+                h('label', { className: 'field-label' }, 'Tipo de documento'),
+                h(
+                  'select',
+                  { className: 'select-control', dataset: { field: 'tipo' } },
+                  DOC_TYPES.map((t) =>
+                    h('option', { value: t, selected: (value.tipoDocumento || 'DNI') === t }, t)
+                  )
+                )
+              ),
+              h(
+                'div',
+                null,
+                h('label', { className: 'field-label' }, 'N.º de documento'),
+                h('input', {
+                  className: 'input-control',
+                  dataset: { field: 'numero' },
+                  value: value.numeroDocumento || '',
+                  maxlength: 30,
+                  placeholder: '12345678',
+                })
+              ),
+              h(
+                'div',
+                null,
+                h('label', { className: 'field-label' }, 'Nombres'),
+                h('input', {
+                  className: 'input-control',
+                  dataset: { field: 'nombres' },
+                  value: value.nombres || '',
+                  maxlength: 100,
+                })
+              ),
+              h(
+                'div',
+                null,
+                h('label', { className: 'field-label' }, 'Apellidos'),
+                h('input', {
+                  className: 'input-control',
+                  dataset: { field: 'apellidos' },
+                  value: value.apellidos || '',
+                  maxlength: 100,
+                })
+              )
+            ),
+            h(
+              'div',
+              { className: 'row-wrap justify-end' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-outline-muted btn-xs',
+                  onClick: () => {
+                    row.remove();
+                    companionsHint();
+                  },
+                },
+                'Quitar'
+              )
+            )
+          );
+          companionsList.appendChild(row);
+          companionsHint();
+        };
+        getRef(form, 'add-companion-btn')?.addEventListener('click', () => addCompanionRow());
+        formState.companions.forEach(addCompanionRow);
+        companionsHint();
+
         const initialGuest = editingReservation
           ? state.guests.find((guest) => guest.id === editingReservation.guestId)
             || { id: editingReservation.guestId, fullName: editingReservation.guestName || 'Huésped de la reserva' }
@@ -270,6 +393,9 @@ export function renderReservasModule() {
         rate.readOnly = true;
         adults.value = String(formState.adults);
         children.value = String(formState.children);
+        adults.addEventListener('input', companionsHint);
+        children.addEventListener('input', companionsHint);
+        companionsHint();
         reqs.value = formState.specialRequests;
         if (editingReservation) {
           setVisible(form, 'reason-wrap', true);
@@ -295,6 +421,40 @@ export function renderReservasModule() {
             erpStore.pushToast({ title: 'Falta el huésped', detail: 'Busca y selecciona al huésped titular de la reserva.', type: 'warning' });
             return;
           }
+          const companions = readCompanions().map(normalizeCompanionInput);
+          const invalidIdx = companions.findIndex(
+            (c) =>
+              c.numeroDocumento.trim().length < 4 ||
+              c.nombres.trim().length < 2 ||
+              c.apellidos.trim().length < 2
+          );
+          if (invalidIdx >= 0) {
+            erpStore.pushToast({
+              title: 'Acompañante incompleto',
+              detail: `Completa documento, nombres y apellidos de la fila ${invalidIdx + 1}, o quítala.`,
+              type: 'warning',
+            });
+            return;
+          }
+          const claves = companions.map((c) => `${c.tipoDocumento}|${c.numeroDocumento.trim()}`);
+          if (new Set(claves).size !== claves.length) {
+            erpStore.pushToast({
+              title: 'Acompañante duplicado',
+              detail: 'Hay dos filas con el mismo tipo y número de documento.',
+              type: 'warning',
+            });
+            return;
+          }
+          const expectedCompanions = Math.max(0, Number(adults.value) + Number(children.value) - 1);
+          if (companions.length !== expectedCompanions) {
+            erpStore.pushToast({
+              title: 'Cantidad de acompañantes incorrecta',
+              detail: `Para ${Number(adults.value) + Number(children.value)} huésped(es), registra exactamente ${expectedCompanions} acompañante(s), además del titular.`,
+              type: 'warning',
+            });
+            return;
+          }
+
           const payload = {
             guestId: guestPicker.getValue(),
             roomId: roomSel.value,
@@ -306,11 +466,23 @@ export function renderReservasModule() {
             nightlyRate: Number(rate.value),
             specialRequests: reqs.value,
             reason: reason?.value || '',
+            companions,
           };
           const result = editingReservation
             ? await erpStore.updateReservation(editingReservation.id, payload)
             : await erpStore.createReservation(payload);
-          if (result?.ok) close();
+          if (!result?.ok) return;
+          // En edición los acompañantes se guardan aparte (endpoint propio).
+          if (
+            editingReservation &&
+            (JSON.stringify(companions) !== JSON.stringify(formState.companions) ||
+              Number(adults.value) + Number(children.value) !==
+                Number(formState.adults) + Number(formState.children))
+          ) {
+            const companionsResult = await erpStore.updateReservationCompanions(editingReservation.id, companions);
+            if (!companionsResult?.ok) return;
+          }
+          close();
         });
         return form;
       },
@@ -821,7 +993,14 @@ export function renderReservasModule() {
             setText(tr, 'code', r.code);
             setText(tr, 'channel', r.channel);
             setText(tr, 'guest', r.guestName || '—');
-            setText(tr, 'pax', `${r.adults} ad.${r.children > 0 ? ` · ${r.children} niños` : ''}`);
+            const acomp = Array.isArray(r.companions) ? r.companions.length : 0;
+            setText(
+              tr,
+              'pax',
+              `${r.adults} ad.${r.children > 0 ? ` · ${r.children} niños` : ''}${
+                acomp > 0 ? ` · +${acomp} acomp.` : ''
+              }`
+            );
             setText(tr, 'room', rm ? `Hab. ${rm.number} · ${rm.type}` : (r.roomIds?.length ? `Hab. ${r.roomIds.map((id) => roomById.get(id)?.number || id).join(', ')}` : '—'));
             setText(tr, 'stay', `${r.checkInDate} → ${r.checkOutDate} (${r.nights}n)`);
             setText(tr, 'total', formatCurrency(r.totalAmount));
@@ -961,6 +1140,22 @@ export function renderReservasModule() {
               setText(card, 'guest', g?.fullName || '—');
               setText(card, 'meta', `${g?.documentType || ''} ${maskDocument(g?.documentNumber || '', canViewFullPII)} · ${r.checkInDate} → ${r.checkOutDate} (${r.nights}n)`);
               setText(card, 'total', formatCurrency(r.totalAmount));
+
+              const companions = Array.isArray(r.companions) ? r.companions : [];
+              if (companions.length > 0) {
+                setVisible(card, 'companions-box', true);
+                mountRef(
+                  card,
+                  'companions-list',
+                  companions.map((c) =>
+                    h(
+                      'div',
+                      { className: 'text-11 text-slate-600' },
+                      `${c.fullName || `${c.nombres ?? ''} ${c.apellidos ?? ''}`.trim()} · ${c.tipoDocumento || ''} ${c.numeroDocumento || ''}`.trim()
+                    )
+                  )
+                );
+              }
 
               const sel = getRef(card, 'room-select');
               mount(

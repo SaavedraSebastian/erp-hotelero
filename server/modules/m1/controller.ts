@@ -80,6 +80,27 @@ export async function updateReserva(req: Request, res: Response, next: NextFunct
   }
 }
 
+export async function listAcompanantes(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await service.getAcompanantesService(req.authContext!, String(req.params.id)));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function replaceAcompanantes(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await service.replaceAcompanantesService(
+      req.authContext!,
+      String(req.params.id),
+      req.body.acompanantes ?? []
+    );
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function cancelarReserva(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await service.updateReservaEstadoService(
