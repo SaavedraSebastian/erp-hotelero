@@ -1,5 +1,6 @@
 import { getSupabaseClient, isSupabaseConfigured } from './data-adapter.js';
 import { getActiveSiteId, setActiveSiteId } from './site-context.js';
+import { trackRequest } from './request-loader.js';
 
 let inMemorySessionToken = null;
 let authSubscription = null;
@@ -156,7 +157,7 @@ function mapV1SessionToErpSession(v1Session, emailFallback = '') {
 async function fetchV1Session(accessToken, emailFallback = '') {
   setSessionToken(accessToken);
   const selectedSite = getActiveSiteId();
-  const res = await fetch('/api/v1/session/me', {
+  const res = await trackRequest(fetch('/api/v1/session/me', {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -164,7 +165,7 @@ async function fetchV1Session(accessToken, emailFallback = '') {
       ...(selectedSite ? { 'X-Sede-Id': selectedSite } : {}),
     },
     credentials: 'include',
-  });
+  }));
   if (!res.ok && res.status === 403 && selectedSite) {
     setActiveSiteId('');
     return fetchV1Session(accessToken, emailFallback);
@@ -215,7 +216,7 @@ export async function apiLogin(email, password) {
 
   // Respaldo transitorio cuando VITE_SUPABASE_URL aún no está configurada en el entorno
   try {
-    const res = await fetch('/api/auth/login', {
+    const res = await trackRequest(fetch('/api/auth/login', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -223,7 +224,7 @@ export async function apiLogin(email, password) {
       },
       credentials: 'include',
       body: JSON.stringify({ email, password }),
-    });
+    }));
     const body = await res.json();
     if (!res.ok || !body.user || !body.permissions) {
       return { ok: false, error: body.error || 'No se pudo iniciar sesión. Verifica tus credenciales.' };
@@ -268,11 +269,11 @@ export async function apiGetMe() {
   }
 
   try {
-    const res = await fetch('/api/auth/me', {
+    const res = await trackRequest(fetch('/api/auth/me', {
       method: 'GET',
       headers: { ...authHeaders() },
       credentials: 'include',
-    });
+    }));
     if (!res.ok) {
       clearSessionToken();
       return null;
@@ -298,14 +299,14 @@ export async function apiLogout() {
     }
   }
   try {
-    await fetch('/api/auth/logout', {
+    await trackRequest(fetch('/api/auth/logout', {
       method: 'POST',
       headers: {
         'X-Requested-With': 'SGH-ERP',
         ...authHeaders(),
       },
       credentials: 'include',
-    });
+    }));
   } catch {
     // best-effort logout
   } finally {
@@ -316,7 +317,7 @@ export async function apiLogout() {
 export async function apiGetDirectory(authMode = 'legacy_fallback') {
   const endpoint = authMode === 'supabase' ? '/api/v1/session/directory' : '/api/auth/users';
   try {
-    const res = await fetch(endpoint, {
+    const res = await trackRequest(fetch(endpoint, {
       method: 'GET',
       headers: {
         'X-Requested-With': 'SGH-ERP',
@@ -324,7 +325,7 @@ export async function apiGetDirectory(authMode = 'legacy_fallback') {
         ...(getActiveSiteId() ? { 'X-Sede-Id': getActiveSiteId() } : {}),
       },
       credentials: 'include',
-    });
+    }));
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -334,7 +335,7 @@ export async function apiGetDirectory(authMode = 'legacy_fallback') {
 
 export async function apiUpdateRolePermissions(role, next) {
   try {
-    const res = await fetch(`/api/auth/permissions/${encodeURIComponent(role)}`, {
+    const res = await trackRequest(fetch(`/api/auth/permissions/${encodeURIComponent(role)}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -343,7 +344,7 @@ export async function apiUpdateRolePermissions(role, next) {
       },
       credentials: 'include',
       body: JSON.stringify(next),
-    });
+    }));
     const body = await res.json();
     if (!res.ok || !body.permissions) {
       return { ok: false, error: body.error || 'No se pudieron guardar los permisos.' };
