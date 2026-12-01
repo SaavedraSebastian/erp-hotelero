@@ -61,7 +61,7 @@ const FREQUENCY_LABEL = {
   HorasUso: (n) => `Cada ${n} h de uso`,
 };
 
-export function mapM2({ ordenesLimpieza = [], incidencias = [], ordenesTrabajo = [], insumos = [], activos = [], preventivo = [], inspecciones = [] }) {
+export function mapM2({ ordenesLimpieza = [], incidencias = [], ordenesTrabajo = [], insumos = [], activos = [], preventivo = [], inspecciones = [], personal = [], turnos = [] }) {
   // No existe endpoint de personal: se deriva de quienes tienen órdenes asignadas.
   const staffMap = new Map();
   const touchStaff = (id, name, area, isActive) => {
@@ -204,6 +204,21 @@ export function mapM2({ ordenesLimpieza = [], incidencias = [], ordenesTrabajo =
     checklist: i.lista_verificacion && typeof i.lista_verificacion === 'object' ? i.lista_verificacion : {},
   }));
 
+  for (const person of personal) {
+    const key = String(person.id);
+    const shiftRows = turnos.filter((row) => String(row.id_personal) === key);
+    const shift = shiftRows[0]?.id_turno || '';
+    staffMap.set(key, {
+      id: key,
+      name: person.nombre || `${person.nombres || ''} ${person.apellidos || ''}`.trim(),
+      area: person.area || 'Housekeeping',
+      specialty: person.especialidad || '',
+      shift,
+      activeTasks: staffMap.get(key)?.activeTasks || 0,
+      maxCapacity: Number(person.capacidad_tareas) || 0,
+      available: person.activo !== false,
+    });
+  }
   return { cleaningOrders, incidents, workOrders, hkSupplies, assets, preventiveSchedules, inspections, staff: [...staffMap.values()] };
 }
 

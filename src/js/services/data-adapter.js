@@ -433,6 +433,8 @@ function buildResourceList() {
     ['incidencias', 'incidencias abiertas', paged(`/m2/incidencias?status=${encodeURIComponent('Abierta,En atención')}`)],
     ['ordenesTrabajo', 'órdenes de trabajo abiertas', paged(`/m2/ordenes-trabajo?status=${encodeURIComponent('Pendiente,Asignada,En proceso,En espera')}`)],
     ['insumos', 'insumos de housekeeping', data('/m2/insumos')],
+    ['personal', 'personal operativo', data('/m2/personal')],
+    ['turnos', 'turnos operativos', data('/m2/turnos')],
     ['activos', 'activos', data('/m2/activos')],
     ['preventivo', 'mantenimiento preventivo', data('/m2/preventivo')],
     ['catalogosM2', 'catálogos de mantenimiento', data('/m2/catalogos')],
@@ -586,6 +588,8 @@ export async function loadERPState(options = {}) {
       insumos: list('insumos'),
       activos: list('activos'),
       preventivo: list('preventivo'),
+      personal: list('personal'),
+      turnos: list('turnos'),
     }),
     mapM3({
       catalogo: obj('catalogo'),

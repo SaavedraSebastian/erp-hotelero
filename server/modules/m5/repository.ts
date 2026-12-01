@@ -29,6 +29,152 @@ const RESENA_CANAL_TO_DB: Record<string, string> = {
 };
 const RESENA_CANAL_SQL = `CASE r.canal WHEN 'DIRECTO' THEN 'Directo' WHEN 'GOOGLE' THEN 'Google' WHEN 'BOOKING_COM' THEN 'Booking.com' WHEN 'TRIPADVISOR' THEN 'TripAdvisor' ELSE r.canal END`;
 
+export async function listSegmentosCrud(client: PoolClient) {
+  const res = await client.query(
+    `SELECT id_segmento, codigo_segmento, nombre, descripcion, prioridad, activo
+     FROM g5_crm.segmento ORDER BY prioridad, nombre`
+  );
+  return res.rows;
+}
+
+export async function upsertSegmento(
+  client: PoolClient,
+  idSegmento: number | null,
+  input: { codigo_segmento: string; nombre: string; descripcion?: string | null; prioridad: number; activo: boolean }
+) {
+  if (idSegmento) {
+    const res = await client.query(
+      `UPDATE g5_crm.segmento SET codigo_segmento=$2,nombre=$3,descripcion=$4,prioridad=$5,activo=$6
+       WHERE id_segmento=$1
+       RETURNING id_segmento,codigo_segmento,nombre,descripcion,prioridad,activo`,
+      [idSegmento,input.codigo_segmento,input.nombre,input.descripcion ?? null,input.prioridad,input.activo]
+    );
+    if (!res.rows[0]) throw new NotFoundError('Segmento no encontrado.');
+    return res.rows[0];
+  }
+  const res = await client.query(
+    `INSERT INTO g5_crm.segmento(codigo_segmento,nombre,descripcion,prioridad,activo)
+     VALUES($1,$2,$3,$4,$5)
+     RETURNING id_segmento,codigo_segmento,nombre,descripcion,prioridad,activo`,
+    [input.codigo_segmento,input.nombre,input.descripcion ?? null,input.prioridad,input.activo]
+  );
+  return res.rows[0];
+}
+
+export async function upsertReglaSegmentacion(
+  client: PoolClient,
+  input: { nombre: string; idSegmento: number; prioridad: number; condiciones: Record<string, unknown>; activo: boolean }
+) {
+  const res = await client.query(
+    `INSERT INTO g5_crm.regla_segmentacion(nombre,id_segmento,prioridad,condiciones,activo)
+     VALUES($1,$2,$3,$4::jsonb,$5)
+     RETURNING id_regla,nombre,id_segmento,prioridad,condiciones,activo`,
+    [input.nombre,input.idSegmento,input.prioridad,JSON.stringify(input.condiciones),input.activo]
+  );
+  return res.rows[0];
+}
+
+export async function ejecutarSegmentacion(client: PoolClient) {
+  const reglas = await client.query(
+    `SELECT id_regla,id_segmento,condiciones FROM g5_crm.regla_segmentacion
+     WHERE activo=TRUE ORDER BY prioridad ASC,id_regla ASC`
+  );
+  let reasignados = 0;
+  for (const regla of reglas.rows) {
+    const cond = (regla.condiciones ?? {}) as Record<string, unknown>;
+    const params: unknown[] = [regla.id_segmento];
+    const clauses: string[] = [];
+    if (typeof cond.min_estadias === 'number') { params.push(cond.min_estadias); clauses.push(`p.total_estadias >= $${params.length}`); }
+    if (typeof cond.min_valor === 'number') { params.push(cond.min_valor); clauses.push(`p.valor_acumulado >= $${params.length}`); }
+    if (typeof cond.inactividad_dias === 'number') { params.push(cond.inactividad_dias); clauses.push(`(p.fecha_ultima_estadia IS NULL OR p.fecha_ultima_estadia <= CURRENT_DATE-$${params.length}::integer)`); }
+    const where = clauses.length ? `AND ${clauses.join(' AND ')}` : '';
+    const updated = await client.query(
+      `UPDATE g5_crm.perfil_huesped p SET id_segmento=$1
+       WHERE p.estado_perfil='ACTIVO' ${where}
+       AND (p.id_segmento IS DISTINCT FROM $1)`,
+      params
+    );
+    reasignados += updated.rowCount ?? 0;
+  }
+  return { reasignados };
+}
+
+export async function listBeneficiosCrud(client: PoolClient) {
+  const res = await client.query(
+    `SELECT id_beneficio,codigo_beneficio,nombre,descripcion,puntos_requeridos,activo
+     FROM g5_crm.beneficio ORDER BY puntos_requeridos,nombre`
+  );
+  return res.rows;
+}
+
+export async function upsertBeneficio(
+  client: PoolClient,
+  idBeneficio: number | null,
+  input: { codigo_beneficio: string; nombre: string; descripcion?: string | null; puntos_requeridos: number; activo: boolean }
+) {
+  if (idBeneficio) {
+    const res = await client.query(
+      `UPDATE g5_crm.beneficio SET codigo_beneficio=$2,nombre=$3,descripcion=$4,puntos_requeridos=$5,activo=$6
+       WHERE id_beneficio=$1
+       RETURNING id_beneficio,codigo_beneficio,nombre,descripcion,puntos_requeridos,activo`,
+      [idBeneficio,input.codigo_beneficio,input.nombre,input.descripcion ?? null,input.puntos_requeridos,input.activo]
+    );
+    if (!res.rows[0]) throw new NotFoundError('Beneficio no encontrado.');
+    return res.rows[0];
+  }
+  const res = await client.query(
+    `INSERT INTO g5_crm.beneficio(codigo_beneficio,nombre,descripcion,puntos_requeridos,activo)
+     VALUES($1,$2,$3,$4,$5)
+     RETURNING id_beneficio,codigo_beneficio,nombre,descripcion,puntos_requeridos,activo`,
+    [input.codigo_beneficio,input.nombre,input.descripcion ?? null,input.puntos_requeridos,input.activo]
+  );
+  return res.rows[0];
+}
+
+export async function upsertReglaAcumulacion(
+  client: PoolClient,
+  input: { codigo: string; nombre: string; descripcion?: string | null; factor: number; vigencia_desde: string; vigencia_hasta?: string | null; activo: boolean }
+) {
+  const res = await client.query(
+    `INSERT INTO g5_crm.regla_acum(codigo,nombre,descripcion,factor,vigencia_desde,vigencia_hasta,activo)
+     VALUES($1,$2,$3,$4,$5::date,$6::date,$7)
+     RETURNING id_regla_acum,codigo,nombre,descripcion,factor,vigencia_desde::text AS vigencia_desde,vigencia_hasta::text AS vigencia_hasta,activo`,
+    [input.codigo,input.nombre,input.descripcion ?? null,input.factor,input.vigencia_desde,input.vigencia_hasta ?? null,input.activo]
+  );
+  return res.rows[0];
+}
+
+export async function listAreas(client: PoolClient) {
+  const res = await client.query(
+    `SELECT id_area,codigo_area,nombre,descripcion,activo FROM g5_crm.area_responsable ORDER BY nombre`
+  );
+  return res.rows;
+}
+
+export async function upsertArea(
+  client: PoolClient,
+  input: { codigo_area: string; nombre: string; descripcion?: string | null; activo: boolean }
+) {
+  const existing = await client.query<{ id_area: number }>(
+    `SELECT id_area FROM g5_crm.area_responsable WHERE codigo_area=$1`,
+    [input.codigo_area]
+  );
+  const res = existing.rows[0]
+    ? await client.query(
+        `UPDATE g5_crm.area_responsable SET nombre=$2,descripcion=$3,activo=$4
+         WHERE id_area=$1
+         RETURNING id_area,codigo_area,nombre,descripcion,activo`,
+        [existing.rows[0].id_area,input.nombre,input.descripcion ?? null,input.activo]
+      )
+    : await client.query(
+        `INSERT INTO g5_crm.area_responsable(codigo_area,nombre,descripcion,activo)
+         VALUES($1,$2,$3,$4)
+         RETURNING id_area,codigo_area,nombre,descripcion,activo`,
+        [input.codigo_area,input.nombre,input.descripcion ?? null,input.activo]
+      );
+  return res.rows[0];
+}
+
 export interface PerfilHuespedRow {
   id_perfil: number;
   id_huesped: string;

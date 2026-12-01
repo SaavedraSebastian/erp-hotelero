@@ -15,13 +15,22 @@ import {
   createInspectionBodySchema,
   createWorkOrderBodySchema,
   m2IdParamSchema,
+  programarTurnoBodySchema,
   supplyMovementBodySchema,
+  upsertPersonalBodySchema,
   waitWorkOrderBodySchema,
 } from './schemas.ts';
 
 export function createM2Router(): Router {
   const router = Router();
   router.use(authenticateJwt);
+
+  router.get('/personal', requirePermission(PERMISSIONS.M2_LIMPIEZA_CONSULTAR), ctrl.listPersonal);
+  router.post('/personal', requirePermission(PERMISSIONS.M2_LIMPIEZA_ASIGNAR), validateBody(upsertPersonalBodySchema), ctrl.upsertPersonal);
+  router.put('/personal/:id', requirePermission(PERMISSIONS.M2_LIMPIEZA_ASIGNAR), validateParams(m2IdParamSchema), validateBody(upsertPersonalBodySchema), ctrl.upsertPersonal);
+  router.get('/turnos', requirePermission(PERMISSIONS.M2_LIMPIEZA_CONSULTAR), ctrl.listTurnos);
+  router.post('/turnos', requirePermission(PERMISSIONS.M2_LIMPIEZA_ASIGNAR), validateBody(programarTurnoBodySchema), ctrl.programarTurno);
+  router.get('/reportes', requirePermission(PERMISSIONS.M2_LIMPIEZA_CONSULTAR), ctrl.reporteOperativo);
 
   router.get('/estados-habitacion', requirePermission(PERMISSIONS.M2_ESTADO_CONSULTAR), ctrl.listEstadosHabitacion);
   router.post(

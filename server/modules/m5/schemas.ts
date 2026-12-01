@@ -9,6 +9,54 @@ export const m5IdParamSchema = z.object({
   id: bigintIdSchema,
 });
 
+export const upsertSegmentoBodySchema = z.object({
+  codigo_segmento: z.string().trim().min(2).max(30),
+  nombre: z.string().trim().min(3).max(80),
+  descripcion: z.string().trim().max(500).optional().nullable(),
+  prioridad: z.number().int().min(0).max(1000).default(100),
+  activo: z.boolean().default(true),
+});
+
+export const upsertReglaSegmentacionBodySchema = z.object({
+  nombre: z.string().trim().min(3).max(80),
+  idSegmento: z.coerce.number().int().positive(),
+  prioridad: z.number().int().min(0).max(1000).default(100),
+  condiciones: z.record(z.string(), z.unknown()).default({}),
+  activo: z.boolean().default(true),
+});
+
+export const upsertBeneficioBodySchema = z.object({
+  codigo_beneficio: z.string().trim().min(2).max(30),
+  nombre: z.string().trim().min(3).max(80),
+  descripcion: z.string().trim().max(500).optional().nullable(),
+  puntos_requeridos: z.number().int().positive(),
+  activo: z.boolean().default(true),
+});
+
+export const upsertAreaBodySchema = z.object({
+  codigo_area: z.string().trim().min(2).max(30),
+  nombre: z.string().trim().min(3).max(80),
+  descripcion: z.string().trim().max(500).optional().nullable(),
+  activo: z.boolean().default(true),
+});
+
+export const upsertReglaAcumulacionBodySchema = z.object({
+  codigo: z.string().trim().min(2).max(30),
+  nombre: z.string().trim().min(3).max(80),
+  descripcion: z.string().trim().max(500).optional().nullable(),
+  factor: z.coerce.number().positive().max(100),
+  vigencia_desde: dateOnlySchema,
+  vigencia_hasta: dateOnlySchema.optional().nullable(),
+  activo: z.boolean().default(true),
+}).refine((d) => !d.vigencia_hasta || d.vigencia_hasta >= d.vigencia_desde, {
+  path: ['vigencia_hasta'],
+  message: 'vigencia_hasta debe ser posterior o igual a vigencia_desde.',
+});
+
+export const clasificarOpinionBodySchema = z.object({
+  texto: z.string().trim().max(1000).optional().nullable(),
+});
+
 export const createPreferenciaBodySchema = z.object({
   categoria: z.enum(['HABITACION', 'ALIMENTACION', 'SERVICIOS', 'COMUNICACION']),
   descripcion: z.string().trim().min(2).max(150),

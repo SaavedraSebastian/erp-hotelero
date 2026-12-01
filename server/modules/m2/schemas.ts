@@ -10,6 +10,22 @@ export const m2IdParamSchema = z.object({
   id: bigintIdSchema,
 });
 
+export const upsertPersonalBodySchema = z.object({
+  nombres: z.string().trim().min(2).max(100),
+  apellidos: z.string().trim().min(2).max(100),
+  area: z.enum(['Housekeeping', 'Mantenimiento', 'Recepción']),
+  especialidad: z.string().trim().max(100).optional().nullable(),
+  activo: z.boolean().default(true),
+  capacidad_tareas: z.number().int().min(1).max(50).default(8),
+});
+
+export const programarTurnoBodySchema = z.object({
+  id_personal: bigintIdSchema,
+  fecha: dateOnlySchema,
+  id_turno: z.enum(['M', 'T', 'N']),
+  observaciones: z.string().trim().max(500).optional().nullable(),
+});
+
 export const estadoHabitacionCodeSchema = z.enum(['OCU', 'SUC', 'ELI', 'LIM', 'DIS', 'FSV']);
 
 export const changeRoomStateBodySchema = z.object({

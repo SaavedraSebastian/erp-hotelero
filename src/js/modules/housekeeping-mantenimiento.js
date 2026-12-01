@@ -585,6 +585,39 @@ export function renderHousekeepingModule() {
     } else if (activeTab === 'personal') {
       const { root: view, clone } = loadViewTemplate(VIEW_HTML.personal);
       tabBody = view;
+      if (canEditCurrentTab) {
+        setVisible(tabBody, 'toolbar', true);
+        getRef(tabBody, 'toolbar')?.querySelector('[data-action="nuevo-personal"]')?.addEventListener('click', () => {
+          openModal({
+            title: 'Registrar personal operativo',
+            renderBody: (close) => {
+              const form = h('form', { className: 'stack-md' });
+              const nombres = h('input', { className: 'field-input', name: 'nombres', placeholder: 'Nombres', required: true });
+              const apellidos = h('input', { className: 'field-input', name: 'apellidos', placeholder: 'Apellidos', required: true });
+              const especialidad = h('input', { className: 'field-input', name: 'especialidad', placeholder: 'Especialidad' });
+              const area = h('select', { className: 'field-input', name: 'area' },
+                h('option', { value: 'Housekeeping' }, 'Housekeeping'),
+                h('option', { value: 'Mantenimiento' }, 'Mantenimiento'),
+                h('option', { value: 'Recepción' }, 'Recepción'));
+              mount(form, h('div', { className: 'stack-sm' },
+                h('label', { className: 'field-label' }, 'Nombres'), nombres,
+                h('label', { className: 'field-label' }, 'Apellidos'), apellidos,
+                h('label', { className: 'field-label' }, 'Área'), area,
+                h('label', { className: 'field-label' }, 'Especialidad'), especialidad));
+              form.addEventListener('submit', (event) => {
+                event.preventDefault();
+                erpStore.upsertStaff({
+                  nombres: nombres.value,
+                  apellidos: apellidos.value,
+                  area: area.value,
+                  especialidad: especialidad.value,
+                }).then(() => close());
+              });
+              return form;
+            },
+          });
+        });
+      }
       mountRef(
         tabBody,
         'grid',
