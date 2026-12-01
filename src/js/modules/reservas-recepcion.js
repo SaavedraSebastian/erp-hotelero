@@ -210,9 +210,14 @@ export function renderReservasModule() {
     });
   }
 
-  function openReservationModal(editingReservation = null) {
+  function openReservationModal(reservation = null) {
     const state = erpStore.state;
     if (!state) return;
+    // El modo edición solo se activa con un objeto de reserva real. Si la función se
+    // enlaza directa como handler (onClick: openReservationModal) recibiría el evento de
+    // click, y sin esta validación el modal se abriría como "Editar Reserva undefined".
+    const editingReservation =
+      reservation && typeof reservation === 'object' && reservation.id ? reservation : null;
     const currentRoom = editingReservation ? state.rooms.find((room) => room.id === editingReservation.roomId) : null;
     const defaultRoom = currentRoom || state.rooms.find((r) => r.commercialStatus === 'Disponible') || state.rooms[0];
     const formState = {
@@ -1401,7 +1406,7 @@ export function renderReservasModule() {
                 ? h('button', { type: 'button', className: 'btn btn-outline', onClick: () => openGuestModal(null) }, icon('userPlus', 'w-4'), h('span', null, 'Nuevo Huésped'))
                 : null,
               erpStore.canEditTab('m1', 'reservas')
-                ? h('button', { type: 'button', className: 'btn btn-primary', onClick: openReservationModal }, icon('plus', 'w-4'), h('span', null, 'Nueva Reserva'))
+                ? h('button', { type: 'button', className: 'btn btn-primary', onClick: () => openReservationModal() }, icon('plus', 'w-4'), h('span', null, 'Nueva Reserva'))
                 : null
             )
           : null,
