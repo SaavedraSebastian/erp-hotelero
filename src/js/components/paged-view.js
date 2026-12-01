@@ -89,6 +89,9 @@ export function bindPagedView({
  * en la plantilla (lista de filas, o un <tbody> dentro de una tabla).
  */
 export function bindPagedContainer({ container, ...config }) {
+  if (!(container instanceof Element)) {
+    throw new Error(`No se encontró el contenedor paginado${config.key ? ` para "${config.key}"` : ''}. Revisa el data-ref de la plantilla.`);
+  }
   const isBody = container.tagName === 'TBODY';
   const anchor = isBody ? container.closest('.table-scroll') ?? container.closest('table') : container;
   const filtersSlot = h('div', { className: 'p-3' });
