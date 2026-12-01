@@ -12,10 +12,48 @@ const validReservation = {
   cantidad_huespedes: 2,
   habitaciones: [{ id_habitacion: '10', cantidad_huespedes: 2 }],
   observaciones: null,
+  acompanantes: [{
+    tipo_documento: 'DNI',
+    numero_documento: '12345678',
+    nombres: 'Ana',
+    apellidos: 'Torres',
+  }],
 };
 
-test('RF-RR-03 acepta una reserva consistente', () => {
+test('RF-RR-03 acepta una reserva con un acompañante por huésped adicional', () => {
   assert.equal(createReservationBodySchema.safeParse(validReservation).success, true);
+});
+
+test('RF-RR-03 permite reservar solo con el titular', () => {
+  const { acompanantes: _acompanantes, ...reservation } = validReservation;
+  assert.equal(
+    createReservationBodySchema.safeParse({
+      ...reservation,
+      cantidad_huespedes: 1,
+      habitaciones: [{ id_habitacion: '10', cantidad_huespedes: 1 }],
+    }).success,
+    true
+  );
+});
+
+test('RF-RR-03 rechaza una reserva con acompañantes faltantes', () => {
+  const result = createReservationBodySchema.safeParse({
+    ...validReservation,
+    acompanantes: [],
+  });
+  assert.equal(result.success, false);
+});
+
+test('RF-RR-03 rechaza acompañantes de más respecto del total de huéspedes', () => {
+  const companion = validReservation.acompanantes[0];
+  const result = createReservationBodySchema.safeParse({
+    ...validReservation,
+    acompanantes: [
+      companion,
+      { ...companion, numero_documento: '87654321' },
+    ],
+  });
+  assert.equal(result.success, false);
 });
 
 test('RF-RR-03 rechaza salida anterior o igual al ingreso', () => {

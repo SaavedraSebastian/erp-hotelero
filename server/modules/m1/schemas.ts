@@ -5,6 +5,22 @@ export const m1IdParamSchema = z.object({
   id: bigintIdSchema,
 });
 
+/** Persona que se hospeda junto al titular (máx. 10 por reserva). */
+export const acompananteSchema = z.object({
+  tipo_documento: z.enum(['DNI', 'PAS', 'CE']),
+  numero_documento: z.string().trim().min(4).max(30),
+  nombres: z.string().trim().min(2).max(100),
+  apellidos: z.string().trim().min(2).max(100),
+});
+
+export const listaAcompanantesSchema = z
+  .array(acompananteSchema)
+  .max(10, 'Solo se admiten hasta 10 acompañantes por reserva.');
+
+export const replaceAcompanantesBodySchema = z.object({
+  acompanantes: listaAcompanantesSchema.default([]),
+});
+
 export const upsertGuestBodySchema = z
   .object({
     tipo_documento: z.enum(['DNI', 'PAS', 'CE', 'RUC']),
@@ -46,10 +62,15 @@ export const createReservationBodySchema = z
       .min(1, 'Debe asignar al menos una habitación a la reserva.')
       .max(15),
     observaciones: z.string().trim().max(1000).optional().nullable(),
+    acompanantes: listaAcompanantesSchema.default([]),
   })
   .refine((data) => data.fecha_salida > data.fecha_ingreso, {
     message: 'La fecha de salida debe ser posterior a la fecha de ingreso.',
     path: ['fecha_salida'],
+  })
+  .refine((data) => data.acompanantes.length === data.cantidad_huespedes - 1, {
+    message: 'Registra un acompañante por cada huésped adicional al titular.',
+    path: ['acompanantes'],
   });
 
 export const updateReservationBodySchema = z
@@ -85,17 +106,7 @@ export const checkInBodySchema = z.object({
   id_detalle_reserva: bigintIdSchema,
   id_habitacion: bigintIdSchema.optional(),
   observaciones: z.string().trim().max(1000).optional().nullable(),
-  acompanantes: z
-    .array(
-      z.object({
-        tipo_documento: z.enum(['DNI', 'PAS', 'CE']),
-        numero_documento: z.string().trim().min(4).max(30),
-        nombres: z.string().trim().min(2).max(100),
-        apellidos: z.string().trim().min(2).max(100),
-      })
-    )
-    .max(10)
-    .default([]),
+  acompanantes: listaAcompanantesSchema.default([]),
 });
 
 export const checkOutBodySchema = z.object({

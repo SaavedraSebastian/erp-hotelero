@@ -8,6 +8,13 @@ import { findPendingHighAlert } from '../m4/financial-controls.ts';
 import { PERMISSIONS } from '../seguridad/permissions.ts';
 import * as repo from './repository.ts';
 
+type AcompananteInput = {
+  tipo_documento: string;
+  numero_documento: string;
+  nombres: string;
+  apellidos: string;
+};
+
 type ReservaWriteInput = {
   id_huesped: string;
   id_tarifa: string;
@@ -17,7 +24,33 @@ type ReservaWriteInput = {
   cantidad_huespedes: number;
   habitaciones: Array<{ id_habitacion: string; cantidad_huespedes: number }>;
   observaciones?: string | null;
+  acompanantes?: AcompananteInput[];
 };
+
+/** Escribe el catálogo de acompañantes de una reserva (el titular no va aquí). */
+async function insertAcompanantesReserva(
+  client: PoolClient,
+  idReserva: string,
+  acompanantes: AcompananteInput[]
+) {
+  for (const comp of acompanantes) {
+    await client.query(
+      `INSERT INTO g1_reservas.acompanante_reserva (
+         id_reserva, tipo_documento, numero_documento, nombres, apellidos
+       ) VALUES ($1::bigint, $2, $3, $4, $5)`,
+      [idReserva, comp.tipo_documento, comp.numero_documento, comp.nombres, comp.apellidos]
+    );
+  }
+}
+
+function normalizarAcompanante(comp: AcompananteInput) {
+  return {
+    tipo_documento: comp.tipo_documento,
+    numero_documento: comp.numero_documento,
+    nombres: comp.nombres.trim(),
+    apellidos: comp.apellidos.trim(),
+  };
+}
 
 async function enqueuePublishedStayEvent(
   client: PoolClient,
@@ -209,6 +242,39 @@ export async function getReservasService(ctx: AuthContext, params: PaginationPar
   return buildPaginatedResponse(rows, total, params.page, params.pageSize);
 }
 
+export async function getAcompanantesService(ctx: AuthContext, idReserva: string) {
+  const rows = await withReadOnlyClient((client) => repo.listAcompanantes(client, idReserva), ctx);
+  return { data: rows };
+}
+
+export async function replaceAcompanantesService(
+  ctx: AuthContext,
+  idReserva: string,
+  acompanantes: AcompananteInput[]
+) {
+  const rows = await withTransaction(
+    ctx,
+    async (client) => {
+      const existe = await client.query<{ id_reserva: string; cantidad_huespedes: number }>(
+        `SELECT id_reserva::text AS id_reserva, cantidad_huespedes
+           FROM g1_reservas.reserva
+          WHERE id_reserva = $1::bigint`,
+        [idReserva]
+      );
+      if (!existe.rows[0]) throw new NotFoundError('Reserva no encontrada.');
+      if (acompanantes.length !== existe.rows[0].cantidad_huespedes - 1) {
+        throw new DomainRuleError('Registra un acompañante por cada huésped adicional al titular.');
+      }
+
+      await client.query(`DELETE FROM g1_reservas.acompanante_reserva WHERE id_reserva = $1::bigint`, [idReserva]);
+      await insertAcompanantesReserva(client, idReserva, acompanantes);
+      return repo.listAcompanantes(client, idReserva);
+    },
+    { serializable: true }
+  );
+  return { data: rows };
+}
+
 export async function createReservaService(
   ctx: AuthContext,
   input: ReservaWriteInput
@@ -236,6 +302,8 @@ export async function createReservaService(
       );
       const idReserva = reservaInsert.rows[0].id_reserva;
 
+      await insertAcompanantesReserva(client, idReserva, input.acompanantes ?? []);
+
       for (const hab of input.habitaciones) {
         await client.query(
           `INSERT INTO g1_reservas.detalle_reserva (
@@ -257,6 +325,7 @@ export async function createReservaService(
             fecha_salida: input.fecha_salida,
             precio_noche: precioNoche,
             habitaciones: input.habitaciones,
+            acompanantes_registrados: (input.acompanantes ?? []).length,
           }),
           ctx.codigoUsuario,
         ]
@@ -543,7 +612,24 @@ export async function performCheckInService(
       );
       const idEstadia = estadiaRes.rows[0].id_estadia;
 
-      for (const comp of input.acompanantes) {
+      // Los acompañantes pueden venir de dos lados: los registrados al crear la
+      // reserva y los indicados en este check-in. Se fusionan sin duplicar por
+      // tipo y número de documento (la tabla no tiene restricción única).
+      const preRegistros = await client.query<AcompananteInput>(
+        `SELECT tipo_documento, numero_documento, nombres, apellidos
+           FROM g1_reservas.acompanante_reserva
+          WHERE id_reserva = $1::bigint`,
+        [idReserva]
+      );
+      const vistos = new Set<string>();
+      const acompanantes = [
+        ...preRegistros.rows.map(normalizarAcompanante),
+        ...input.acompanantes.map(normalizarAcompanante),
+      ];
+      for (const comp of acompanantes) {
+        const clave = `${comp.tipo_documento}|${comp.numero_documento}`;
+        if (vistos.has(clave)) continue;
+        vistos.add(clave);
         await client.query(
           `INSERT INTO g1_reservas.acompanante (
              id_estadia, tipo_documento, numero_documento, nombres, apellidos

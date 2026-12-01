@@ -409,6 +409,22 @@ export async function listReservas(client: PoolClient, params: PaginationParams)
          '[]'::jsonb
        ) AS historial,
        (
+         SELECT COALESCE(
+           jsonb_agg(
+             jsonb_build_object(
+               'tipo_documento', ar.tipo_documento,
+               'numero_documento', ar.numero_documento,
+               'nombres', ar.nombres,
+               'apellidos', ar.apellidos
+             )
+             ORDER BY ar.id_acompanante_reserva
+           ),
+           '[]'::jsonb
+         )
+         FROM g1_reservas.acompanante_reserva ar
+         WHERE ar.id_reserva = r.id_reserva
+       ) AS acompanantes,
+       (
          SELECT jsonb_build_object(
            'probabilidad', p.probabilidad::text,
            'nivel_riesgo', p.nivel_riesgo,
@@ -434,6 +450,22 @@ export async function listReservas(client: PoolClient, params: PaginationParams)
     rows: dataRes.rows,
     total: Number(countRes.rows[0]?.total ?? 0),
   };
+}
+
+export async function listAcompanantes(client: PoolClient, idReserva: string) {
+  const res = await client.query<{
+    tipo_documento: string;
+    numero_documento: string;
+    nombres: string;
+    apellidos: string;
+  }>(
+    `SELECT ar.tipo_documento, ar.numero_documento, ar.nombres, ar.apellidos
+       FROM g1_reservas.acompanante_reserva ar
+      WHERE ar.id_reserva = $1::bigint
+      ORDER BY ar.id_acompanante_reserva`,
+    [idReserva]
+  );
+  return res.rows;
 }
 
 export async function listListaEspera(client: PoolClient, params: PaginationParams) {

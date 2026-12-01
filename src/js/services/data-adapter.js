@@ -261,6 +261,13 @@ export function mapReservations(rows) {
       totalAmount: nightlyRate * nights,
       status: RESERVATION_STATUS_UI[r.estado] ?? titleCase(r.estado),
       specialRequests: r.observaciones || '',
+      companions: (Array.isArray(r.acompanantes) ? r.acompanantes : []).map((c) => ({
+        tipoDocumento: c.tipo_documento || 'DNI',
+        numeroDocumento: c.numero_documento || '',
+        nombres: c.nombres || '',
+        apellidos: c.apellidos || '',
+        fullName: `${c.nombres ?? ''} ${c.apellidos ?? ''}`.trim(),
+      })),
       noShowRisk: r.prediccion_no_show ? toNumber(r.prediccion_no_show.probabilidad) * 100 : null,
       noShowPrediction: r.prediccion_no_show
         ? {

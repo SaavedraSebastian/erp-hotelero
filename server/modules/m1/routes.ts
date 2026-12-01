@@ -13,6 +13,7 @@ import {
   createReservationBodySchema,
   createWaitlistBodySchema,
   m1IdParamSchema,
+  replaceAcompanantesBodySchema,
   updateReservationBodySchema,
   upsertGuestBodySchema,
 } from './schemas.ts';
@@ -68,6 +69,19 @@ export function createM1Router(): Router {
     validateParams(m1IdParamSchema),
     validateBody(updateReservationBodySchema),
     ctrl.updateReserva
+  );
+  router.get(
+    '/reservas/:id/acompanantes',
+    requirePermission(PERMISSIONS.M1_RESERVA_CONSULTAR),
+    validateParams(m1IdParamSchema),
+    ctrl.listAcompanantes
+  );
+  router.put(
+    '/reservas/:id/acompanantes',
+    requirePermission(PERMISSIONS.M1_RESERVA_ACTUALIZAR),
+    validateParams(m1IdParamSchema),
+    validateBody(replaceAcompanantesBodySchema),
+    ctrl.replaceAcompanantes
   );
   router.post(
     '/reservas/:id/cancelar',
