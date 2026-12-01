@@ -66,6 +66,10 @@
         <label class="field-label">Características (separadas por coma)</label>
         <input class="input-control" data-ref="features" />
       </div>
+      <div class="row-wrap items-center justify-between gap-2 p-3 border rounded-md bg-subtle text-xs">
+        <span>Capacidad y características se editan por tipo de habitación; tarifa y estado físico, en sus módulos.</span>
+        <button type="button" class="btn btn-outline btn-xs" data-ref="edit-type-btn">Editar tipo de habitación</button>
+      </div>
       <div class="row-wrap justify-end pt-2">
         <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
         <button type="submit" class="btn btn-primary" data-ref="submit-btn"></button>
@@ -83,6 +87,7 @@
         <div>
           <label class="field-label">Habitación</label>
           <select class="select-control" data-ref="roomId"></select>
+          <div class="text-11 text-slate-500" data-ref="capacity-hint"></div>
         </div>
         <div>
           <label class="field-label">Fecha Check-in</label>
