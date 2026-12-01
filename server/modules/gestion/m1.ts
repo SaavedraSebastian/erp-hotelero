@@ -25,6 +25,26 @@ export const updateHabitacionSchema = z
   })
   .refine((d) => Object.keys(d).length > 0, { message: 'Indica al menos un campo a modificar.' });
 
+export const createTipoHabitacionSchema = z.object({
+  nombre: z.string().trim().min(3).max(80),
+  descripcion: z.string().trim().max(500).optional().nullable(),
+  capacidad: z.number().int().min(1).max(20),
+  caracteristicas: z.array(z.string().trim().min(1).max(80)).max(30).default([]),
+});
+
+export const updateTipoHabitacionSchema = z
+  .object({
+    nombre: z.string().trim().min(3).max(80).optional(),
+    descripcion: z.string().trim().max(500).optional().nullable(),
+    capacidad: z.number().int().min(1).max(20).optional(),
+    caracteristicas: z.array(z.string().trim().min(1).max(80)).max(30).optional(),
+    estado: z.enum(['ACTIVO', 'INACTIVO']).optional(),
+    motivo: z.string().trim().min(5).max(500),
+  })
+  .refine((d) => Object.keys(d).some((key) => key !== 'motivo'), {
+    message: 'Indica al menos un campo a modificar.',
+  });
+
 export const createTarifaSchema = z
   .object({
     id_tipo_habitacion: bigintIdSchema,
@@ -200,12 +220,148 @@ export function registerM1Gestion(router: Router): void {
           [b.id_tipo_habitacion, b.porcentaje]
         );
         if (res.rows.length === 0) throw new DomainRuleError('Ese tipo de habitación no tiene tarifas activas vigentes hoy.');
+        for (const rate of res.rows) {
+          await client.query(
+            `INSERT INTO g1_reservas.historial_catalogo (
+               entidad, id_entidad, accion, valores_anteriores, valores_nuevos, motivo, usuario
+             ) VALUES ('TARIFA', $1, 'AJUSTE_IA_APROBADO', $2::jsonb, $3::jsonb, $4, $5)`,
+            [
+              rate.id_tarifa,
+              JSON.stringify({ precio_base: rate.anterior }),
+              JSON.stringify({ precio_base: rate.nuevo, porcentaje: b.porcentaje }),
+              b.motivo,
+              req.authContext!.codigoUsuario,
+            ]
+          );
+        }
         return { id_tipo_habitacion: b.id_tipo_habitacion, porcentaje: b.porcentaje, motivo: b.motivo, tarifas_actualizadas: res.rows.length, detalle: res.rows };
       })
     )
   );
 
   // Catálogos para los formularios: tipos de habitación, temporadas y canales.
+  router.get(
+    '/tipos-habitacion',
+    requirePermission(PERMISSIONS.M1_HABITACION_CONSULTAR),
+    handle((req) =>
+      withReadOnlyClient(async (client) => {
+        const res = await client.query(
+          `SELECT th.id_tipo_habitacion::text AS id, th.nombre, th.descripcion,
+                  th.capacidad, COALESCE(to_jsonb(th.caracteristicas), '[]'::jsonb) AS caracteristicas,
+                  th.estado,
+                  COUNT(h.id_habitacion) FILTER (WHERE h.estado_registro = 'ACTIVA')::int AS habitaciones_activas
+           FROM g1_reservas.tipo_habitacion th
+           LEFT JOIN g1_reservas.habitacion h ON h.id_tipo_habitacion = th.id_tipo_habitacion
+           GROUP BY th.id_tipo_habitacion
+           ORDER BY th.nombre`
+        );
+        return res.rows;
+      }, req.authContext!)
+    )
+  );
+
+  router.post(
+    '/tipos-habitacion',
+    requirePermission(PERMISSIONS.M1_HABITACION_ADMINISTRAR),
+    validateBody(createTipoHabitacionSchema),
+    handle(
+      (req) => withTransaction(req.authContext!, async (client) => {
+        const b = req.body as z.infer<typeof createTipoHabitacionSchema>;
+        const duplicate = await client.query(
+          `SELECT 1 FROM g1_reservas.tipo_habitacion WHERE lower(nombre) = lower($1)`,
+          [b.nombre]
+        );
+        if (duplicate.rows[0]) throw new DomainRuleError('Ya existe un tipo de habitación con ese nombre.');
+        const res = await client.query(
+          `INSERT INTO g1_reservas.tipo_habitacion (nombre, descripcion, capacidad, caracteristicas)
+           VALUES ($1, $2, $3, $4::text[])
+           RETURNING id_tipo_habitacion::text AS id, nombre, descripcion, capacidad,
+                     COALESCE(to_jsonb(caracteristicas), '[]'::jsonb) AS caracteristicas, estado`,
+          [b.nombre, b.descripcion ?? null, b.capacidad, b.caracteristicas]
+        );
+        await client.query(
+          `INSERT INTO g1_reservas.historial_catalogo (
+             entidad, id_entidad, accion, valores_nuevos, usuario
+           ) VALUES ('TIPO_HABITACION', $1, 'CREACION', $2::jsonb, $3)`,
+          [res.rows[0].id, JSON.stringify(res.rows[0]), req.authContext!.codigoUsuario]
+        );
+        return res.rows[0];
+      }),
+      201
+    )
+  );
+
+  router.put(
+    '/tipos-habitacion/:id',
+    requirePermission(PERMISSIONS.M1_HABITACION_ADMINISTRAR),
+    validateParams(idParam),
+    validateBody(updateTipoHabitacionSchema),
+    handle((req) => withTransaction(req.authContext!, async (client) => {
+      const b = req.body as z.infer<typeof updateTipoHabitacionSchema>;
+      const current = await client.query(
+        `SELECT id_tipo_habitacion::text AS id, nombre, descripcion, capacidad,
+                COALESCE(to_jsonb(caracteristicas), '[]'::jsonb) AS caracteristicas, estado
+         FROM g1_reservas.tipo_habitacion
+         WHERE id_tipo_habitacion = $1::bigint
+         FOR UPDATE`,
+        [req.params.id]
+      );
+      if (!current.rows[0]) throw new NotFoundError('Tipo de habitación no encontrado.');
+      if (b.nombre) {
+        const duplicate = await client.query(
+          `SELECT 1 FROM g1_reservas.tipo_habitacion
+           WHERE lower(nombre) = lower($1) AND id_tipo_habitacion <> $2::bigint`,
+          [b.nombre, req.params.id]
+        );
+        if (duplicate.rows[0]) throw new DomainRuleError('Ya existe otro tipo de habitación con ese nombre.');
+      }
+      if (b.estado === 'INACTIVO') {
+        const inUse = await client.query<{ total: string }>(
+          `SELECT COUNT(*)::text AS total
+           FROM g1_reservas.habitacion
+           WHERE id_tipo_habitacion = $1::bigint AND estado_registro = 'ACTIVA'`,
+          [req.params.id]
+        );
+        if (Number(inUse.rows[0]?.total ?? 0) > 0) {
+          throw new DomainRuleError('Desactiva o reasigna primero las habitaciones activas de este tipo.');
+        }
+      }
+      const updated = await client.query(
+        `UPDATE g1_reservas.tipo_habitacion
+         SET nombre = COALESCE($2, nombre),
+             descripcion = CASE WHEN $7::boolean THEN $3 ELSE descripcion END,
+             capacidad = COALESCE($4, capacidad),
+             caracteristicas = COALESCE($5::text[], caracteristicas),
+             estado = COALESCE($6, estado)
+         WHERE id_tipo_habitacion = $1::bigint
+         RETURNING id_tipo_habitacion::text AS id, nombre, descripcion, capacidad,
+                   COALESCE(to_jsonb(caracteristicas), '[]'::jsonb) AS caracteristicas, estado`,
+        [
+          req.params.id,
+          b.nombre ?? null,
+          b.descripcion === undefined ? null : b.descripcion,
+          b.capacidad ?? null,
+          b.caracteristicas ?? null,
+          b.estado ?? null,
+          b.descripcion !== undefined,
+        ]
+      );
+      await client.query(
+        `INSERT INTO g1_reservas.historial_catalogo (
+           entidad, id_entidad, accion, valores_anteriores, valores_nuevos, motivo, usuario
+         ) VALUES ('TIPO_HABITACION', $1, 'MODIFICACION', $2::jsonb, $3::jsonb, $4, $5)`,
+        [
+          req.params.id,
+          JSON.stringify(current.rows[0]),
+          JSON.stringify(updated.rows[0]),
+          b.motivo,
+          req.authContext!.codigoUsuario,
+        ]
+      );
+      return updated.rows[0];
+    }))
+  );
+
   router.get(
     '/catalogos',
     requirePermission(PERMISSIONS.M1_TARIFA_CONSULTAR),
@@ -248,6 +404,18 @@ export function registerM1Gestion(router: Router): void {
              VALUES ($1::bigint, NULL, 'DIS', 'Manual', 'Alta de la habitación en el sistema')`,
             [res.rows[0].id_habitacion]
           );
+          await client.query(
+            `INSERT INTO g1_reservas.historial_catalogo (
+               entidad, id_entidad, accion, valores_nuevos, motivo, usuario
+             ) VALUES ('HABITACION', $1, 'CREACION', $2::jsonb, 'Alta de habitación', $3)`,
+            [res.rows[0].id_habitacion, JSON.stringify(res.rows[0]), req.authContext!.codigoUsuario]
+          );
+          await client.query(
+            `INSERT INTO g1_reservas.historial_catalogo (
+               entidad, id_entidad, accion, valores_nuevos, usuario
+             ) VALUES ('TARIFA', $1, 'CREACION', $2::jsonb, $3)`,
+            [res.rows[0].id_tarifa, JSON.stringify(res.rows[0]), req.authContext!.codigoUsuario]
+          );
           return res.rows[0];
         }),
       201
@@ -262,6 +430,30 @@ export function registerM1Gestion(router: Router): void {
     handle((req) =>
       withTransaction(req.authContext!, async (client) => {
         const b = req.body as z.infer<typeof updateHabitacionSchema>;
+        const current = await client.query(
+          `SELECT id_habitacion::text AS id_habitacion, numero, piso,
+                  id_tipo_habitacion::text AS id_tipo_habitacion, estado_registro
+           FROM g1_reservas.habitacion
+           WHERE id_habitacion = $1::bigint
+           FOR UPDATE`,
+          [req.params.id]
+        );
+        if (!current.rows[0]) throw new NotFoundError('Habitación no encontrada.');
+        if (b.estado_registro === 'INACTIVA') {
+          const activeUse = await client.query(
+            `SELECT 1
+             FROM g1_reservas.detalle_reserva dr
+             JOIN g1_reservas.reserva r ON r.id_reserva = dr.id_reserva
+             WHERE dr.id_habitacion = $1::bigint
+               AND r.estado NOT IN ('CANCELADA', 'NO_SHOW', 'FINALIZADA', 'CHECK_OUT')
+               AND r.fecha_salida > CURRENT_DATE
+             LIMIT 1`,
+            [req.params.id]
+          );
+          if (activeUse.rows[0]) {
+            throw new DomainRuleError('No se puede desactivar una habitación con una reserva o estadía activa.');
+          }
+        }
         const res = await client.query(
           `UPDATE g1_reservas.habitacion SET
              numero = COALESCE($2, numero),
@@ -272,7 +464,18 @@ export function registerM1Gestion(router: Router): void {
            RETURNING id_habitacion::text AS id_habitacion, numero, piso, id_tipo_habitacion::text AS id_tipo_habitacion, estado_registro`,
           [req.params.id, b.numero ?? null, b.piso ?? null, b.id_tipo_habitacion ?? null, b.estado_registro ?? null]
         );
-        if (!res.rows[0]) throw new NotFoundError('Habitación no encontrada.');
+        await client.query(
+          `INSERT INTO g1_reservas.historial_catalogo (
+             entidad, id_entidad, accion, valores_anteriores, valores_nuevos, motivo, usuario
+           ) VALUES ('HABITACION', $1, 'MODIFICACION', $2::jsonb, $3::jsonb, $4, $5)`,
+          [
+            req.params.id,
+            JSON.stringify(current.rows[0]),
+            JSON.stringify(res.rows[0]),
+            b.estado_registro === 'INACTIVA' ? 'Baja lógica de habitación' : 'Actualización de habitación',
+            req.authContext!.codigoUsuario,
+          ]
+        );
         return res.rows[0];
       })
     )
@@ -306,6 +509,13 @@ export function registerM1Gestion(router: Router): void {
     handle((req) =>
       withTransaction(req.authContext!, async (client) => {
         const b = req.body as z.infer<typeof updateTarifaSchema>;
+        const current = await client.query(
+          `SELECT id_tarifa::text AS id_tarifa, nombre, precio_base::text AS precio_base,
+                  fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin, estado
+           FROM g1_reservas.tarifa WHERE id_tarifa = $1::bigint FOR UPDATE`,
+          [req.params.id]
+        );
+        if (!current.rows[0]) throw new NotFoundError('Tarifa no encontrada.');
         const res = await client.query(
           `UPDATE g1_reservas.tarifa SET
              nombre = COALESCE($2, nombre),
@@ -317,7 +527,12 @@ export function registerM1Gestion(router: Router): void {
            RETURNING id_tarifa::text AS id_tarifa, nombre, precio_base::text AS precio_base, estado`,
           [req.params.id, b.nombre ?? null, b.precio_base ?? null, b.fecha_inicio ?? null, b.fecha_fin ?? null, b.estado ?? null]
         );
-        if (!res.rows[0]) throw new NotFoundError('Tarifa no encontrada.');
+        await client.query(
+          `INSERT INTO g1_reservas.historial_catalogo (
+             entidad, id_entidad, accion, valores_anteriores, valores_nuevos, motivo, usuario
+           ) VALUES ('TARIFA', $1, 'MODIFICACION', $2::jsonb, $3::jsonb, 'Actualización manual de tarifa', $4)`,
+          [req.params.id, JSON.stringify(current.rows[0]), JSON.stringify(res.rows[0]), req.authContext!.codigoUsuario]
+        );
         return res.rows[0];
       })
     )

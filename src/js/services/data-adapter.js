@@ -236,12 +236,16 @@ export function mapReservations(rows) {
       id: String(r.id_reserva),
       code: `RES-${String(r.id_reserva).padStart(5, '0')}`,
       guestId: String(r.id_huesped),
+      rateId: String(r.id_tarifa),
+      channelId: String(r.id_canal_reserva),
       guestName: `${r.huesped_nombres ?? ''} ${r.huesped_apellidos ?? ''}`.trim(),
       roomId: detalles[0]?.id_habitacion ? String(detalles[0].id_habitacion) : '',
       roomIds: detalles.map((d) => String(d.id_habitacion)),
       details: detalles.map((d) => ({
         id: String(d.id_detalle_reserva),
         roomId: String(d.id_habitacion),
+        guests: toNumber(d.cantidad_huespedes),
+        nightlyRate: toNumber(d.precio_noche),
         stayId: d.id_estadia ? String(d.id_estadia) : '',
         stayStatus: d.estado_estadia || '',
       })),
@@ -257,9 +261,23 @@ export function mapReservations(rows) {
       totalAmount: nightlyRate * nights,
       status: RESERVATION_STATUS_UI[r.estado] ?? titleCase(r.estado),
       specialRequests: r.observaciones || '',
-      noShowRisk: null, // sin predicción disponible en la API (g1_reservas.prediccion_no_show)
+      noShowRisk: r.prediccion_no_show ? toNumber(r.prediccion_no_show.probabilidad) * 100 : null,
+      noShowPrediction: r.prediccion_no_show
+        ? {
+            probability: toNumber(r.prediccion_no_show.probabilidad),
+            level: r.prediccion_no_show.nivel_riesgo || '',
+            modelVersion: r.prediccion_no_show.version_modelo || '',
+            generatedAt: r.prediccion_no_show.fecha_prediccion || '',
+          }
+        : null,
       createdAt: toDate(r.fecha_reserva),
-      history: [],
+      history: (Array.isArray(r.historial) ? r.historial : []).map((item) => ({
+        action: item.accion || 'CAMBIO',
+        user: item.usuario || 'Sistema',
+        timestamp: item.fecha_hora || '',
+        previous: item.valores_anteriores ?? null,
+        next: item.valores_nuevos ?? null,
+      })),
     };
   });
 }

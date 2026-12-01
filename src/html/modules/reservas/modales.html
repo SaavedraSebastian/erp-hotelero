@@ -113,9 +113,60 @@
         <label class="field-label">Solicitudes especiales</label>
         <textarea rows="2" class="textarea-control" placeholder="Piso alto, cama extra, traslado aeropuerto..." data-ref="specialRequests"></textarea>
       </div>
+      <div class="hidden" data-ref="reason-wrap">
+        <label class="field-label">Motivo de modificación</label>
+        <input class="input-control" minlength="5" maxlength="500" placeholder="Ej. Cambio de fechas solicitado por el huésped" data-ref="reason" />
+      </div>
       <div class="row-wrap justify-end pt-2">
         <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
-        <button type="submit" class="btn btn-primary">Confirmar reserva</button>
+        <button type="submit" class="btn btn-primary" data-ref="submit-btn">Confirmar reserva</button>
+      </div>
+    </form>
+  </template>
+
+  <template data-tpl="modal-tipo-habitacion">
+    <form class="stack-md">
+      <div>
+        <label class="field-label">Tipo existente</label>
+        <select class="select-control" data-ref="existing">
+          <option value="">Nuevo tipo de habitación</option>
+        </select>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label class="field-label">Nombre</label>
+          <input class="input-control" required minlength="3" maxlength="80" data-ref="name" />
+        </div>
+        <div>
+          <label class="field-label">Capacidad</label>
+          <input type="number" class="input-control" min="1" max="20" required data-ref="capacity" />
+        </div>
+      </div>
+      <div>
+        <label class="field-label">Descripción</label>
+        <textarea class="textarea-control" rows="2" maxlength="500" data-ref="description"></textarea>
+      </div>
+      <div>
+        <label class="field-label">Características (separadas por coma)</label>
+        <input class="input-control" data-ref="features" />
+      </div>
+      <div class="grid-2 hidden" data-ref="edit-fields">
+        <div>
+          <label class="field-label">Estado</label>
+          <select class="select-control" data-ref="status">
+            <option value="ACTIVO">Activo</option>
+            <option value="INACTIVO">Inactivo</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Motivo del cambio</label>
+          <input class="input-control" minlength="5" maxlength="500" data-ref="reason" />
+        </div>
+      </div>
+      <p class="text-11 text-slate-500" data-ref="usage-note"></p>
+      <div class="row-wrap justify-end pt-2">
+        <button type="button" class="btn btn-outline-muted" data-ref="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn btn-primary" data-ref="submit-btn">Registrar tipo</button>
       </div>
     </form>
   </template>

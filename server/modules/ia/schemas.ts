@@ -13,6 +13,11 @@ export const tarifaSugerirBodySchema = z.object({
   idReserva: bigintIdSchema,
 });
 
+export const tarifaDecisionBodySchema = z.object({
+  decision: z.enum(['ACEPTADA', 'RECHAZADA']),
+  motivo: z.string().trim().min(5).max(500),
+});
+
 export const housekeepingProponerBodySchema = z.object({
   idTurno: z.enum(['M', 'T', 'N']),
   fecha: dateOnlySchema,

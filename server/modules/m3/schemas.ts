@@ -72,6 +72,10 @@ export const createComandaBodySchema = z
   .refine((d) => d.modalidad !== 'habitación' || Boolean(d.id_estadia_externa), {
     message: 'Las comandas a habitación requieren id_estadia_externa.',
     path: ['id_estadia_externa'],
+  })
+  .refine((d) => !['cargo a la habitación', 'incluido en paquete'].includes(d.forma_cobro_programada) || Boolean(d.id_estadia_externa), {
+    message: 'El cargo a habitación o a paquete requiere una estadía activa.',
+    path: ['id_estadia_externa'],
   });
 
 export const comandaItemBodySchema = z.object({
@@ -205,12 +209,16 @@ export const createOrdenCompraBodySchema = z.object({
     .array(
       z.object({
         id_articulo: varcharIdSchema,
+        id_unidad_medida_compra: varcharIdSchema.optional().nullable(),
         cantidad_solicitada: z.coerce.number().positive(),
         precio_referencia_capturado: moneyStringSchema,
       })
     )
     .min(1)
     .max(50),
+}).refine((data) => new Set(data.items.map((item) => item.id_articulo)).size === data.items.length, {
+  message: 'No se puede repetir un artículo dentro de la misma orden de compra.',
+  path: ['items'],
 });
 
 export const updateOrdenCompraBodySchema = createOrdenCompraBodySchema;
@@ -241,6 +249,7 @@ export const exportarReporteBodySchema = z.object({
 });
 
 export const recibirOrdenCompraBodySchema = z.object({
+  id_almacen: varcharIdSchema,
   numero_guia_factura: z.string().trim().max(30).optional().nullable(),
   items: z
     .array(

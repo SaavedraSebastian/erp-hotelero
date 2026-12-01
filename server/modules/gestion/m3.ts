@@ -49,10 +49,14 @@ const updateCategoriaSchema = z.object({
 const createUnidadMedidaSchema = z.object({
   nombre: z.string().trim().min(2).max(120),
   simbolo: z.string().trim().min(1).max(80),
+  magnitud: z.enum(['UNIDAD', 'MASA', 'VOLUMEN', 'LONGITUD', 'OTRA']).default('UNIDAD'),
+  factor_base: z.coerce.number().positive().max(1000000000).default(1),
 });
 const updateUnidadMedidaSchema = z.object({
   nombre: z.string().trim().min(2).max(120).optional(),
   simbolo: z.string().trim().min(1).max(80).optional(),
+  magnitud: z.enum(['UNIDAD', 'MASA', 'VOLUMEN', 'LONGITUD', 'OTRA']).optional(),
+  factor_base: z.coerce.number().positive().max(1000000000).optional(),
   estado: z.enum(['activo', 'inactivo']).optional(),
 }).refine((v) => Object.keys(v).length > 0, { message: 'Indica al menos un campo a modificar.' });
 
@@ -330,10 +334,10 @@ export function registerM3Gestion(router: Router): void {
       const b = req.body as z.infer<typeof createUnidadMedidaSchema>;
       const id = await nextCode(client, 'g3_servicios.unidad_medida', 'id_unidad_medida', 'UM', b.nombre);
       const result = await client.query(
-        `INSERT INTO g3_servicios.unidad_medida (id_unidad_medida, nombre, simbolo, estado)
-         VALUES ($1, $2, $3, 'activo')
-         RETURNING id_unidad_medida, nombre, simbolo, estado`,
-        [id, b.nombre, b.simbolo]
+        `INSERT INTO g3_servicios.unidad_medida (id_unidad_medida, nombre, simbolo, magnitud, factor_base, estado)
+         VALUES ($1, $2, $3, $4, $5::numeric, 'activo')
+         RETURNING id_unidad_medida, nombre, simbolo, magnitud, factor_base::text AS factor_base, estado`,
+        [id, b.nombre, b.simbolo, b.magnitud, b.factor_base]
       );
       return result.rows[0];
     }), 201)
@@ -347,10 +351,12 @@ export function registerM3Gestion(router: Router): void {
       const b = req.body as z.infer<typeof updateUnidadMedidaSchema>;
       const result = await client.query(
         `UPDATE g3_servicios.unidad_medida
-         SET nombre = COALESCE($2, nombre), simbolo = COALESCE($3, simbolo), estado = COALESCE($4, estado)
+         SET nombre = COALESCE($2, nombre), simbolo = COALESCE($3, simbolo),
+             magnitud = COALESCE($4, magnitud), factor_base = COALESCE($5::numeric, factor_base),
+             estado = COALESCE($6, estado)
          WHERE id_unidad_medida = $1
-         RETURNING id_unidad_medida, nombre, simbolo, estado`,
-        [req.params.id, b.nombre ?? null, b.simbolo ?? null, b.estado ?? null]
+         RETURNING id_unidad_medida, nombre, simbolo, magnitud, factor_base::text AS factor_base, estado`,
+        [req.params.id, b.nombre ?? null, b.simbolo ?? null, b.magnitud ?? null, b.factor_base ?? null, b.estado ?? null]
       );
       if (!result.rows[0]) throw new NotFoundError('Unidad de medida no encontrada.');
       return result.rows[0];
