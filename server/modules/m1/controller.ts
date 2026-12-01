@@ -71,6 +71,15 @@ export async function createReserva(req: Request, res: Response, next: NextFunct
   }
 }
 
+export async function updateReserva(req: Request, res: Response, next: NextFunction) {
+  try {
+    const updated = await service.updateReservaService(req.authContext!, String(req.params.id), req.body);
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function cancelarReserva(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await service.updateReservaEstadoService(

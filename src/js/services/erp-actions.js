@@ -282,7 +282,9 @@ export function createWriteActions(ctx) {
         (p) => p.active && p.roomTypeId === room.typeId && sameName(p.channel, input.channel)
       );
       const plan =
-        plans.find((p) => p.startDate <= input.checkInDate && p.endDate >= input.checkInDate) ?? plans[0];
+        plans.find((p) => p.startDate <= input.checkInDate && p.endDate >= input.checkOutDate)
+        ?? plans.find((p) => p.startDate <= input.checkInDate && p.endDate >= input.checkInDate)
+        ?? plans[0];
       if (!plan) {
         return fail(
           'Sin tarifa vigente',
@@ -324,6 +326,43 @@ export function createWriteActions(ctx) {
         return { ...wl, message: `Conflicto detectado: ${result.message}` };
       }
       return result;
+    },
+
+    async updateReservation(resId, input) {
+      const room = roomById(input.roomId);
+      const guest = guestById(input.guestId);
+      if (!room || !guest) return fail('Datos incompletos', 'Selecciona un huésped y una habitación válidos.');
+      if (!input.checkInDate || !input.checkOutDate || input.checkOutDate <= input.checkInDate) {
+        return fail('Fechas inválidas', 'La salida debe ser posterior al ingreso.');
+      }
+      const plans = (s().ratePlans ?? []).filter(
+        (p) => p.active && p.roomTypeId === room.typeId && sameName(p.channel, input.channel)
+      );
+      const plan = plans.find((p) => p.startDate <= input.checkInDate && p.endDate >= input.checkOutDate)
+        ?? plans.find((p) => p.startDate <= input.checkInDate && p.endDate >= input.checkInDate)
+        ?? plans[0];
+      if (!plan) return fail('Sin tarifa vigente', `No existe una tarifa activa para ${room.type} en el canal "${input.channel}".`);
+      const guests = Math.max(1, Number(input.adults || 0) + Number(input.children || 0));
+      const motivo = String(input.reason ?? '').trim();
+      if (motivo.length < 5) return fail('Motivo requerido', 'Explica el motivo de la modificación (mínimo 5 caracteres).');
+      return run(
+        'Reserva actualizada',
+        () => put(`/m1/reservas/${resId}`, {
+          id_huesped: guest.id,
+          id_tarifa: plan.id,
+          id_canal_reserva: plan.channelId,
+          fecha_ingreso: input.checkInDate,
+          fecha_salida: input.checkOutDate,
+          cantidad_huespedes: guests,
+          habitaciones: [{ id_habitacion: room.id, cantidad_huespedes: Math.min(10, guests) }],
+          observaciones: input.specialRequests || null,
+          motivo,
+        }),
+        {
+          refreshKeys: ['reservas', 'habitaciones', 'listaEspera', 'tarifaDinamica'],
+          detail: `${guest.fullName} · Hab. ${room.number} · ${motivo}`,
+        }
+      );
     },
 
     async updateReservationStatus(resId, status, note) {
@@ -400,6 +439,42 @@ export function createWriteActions(ctx) {
       );
     },
 
+    async listRoomTypes() {
+      try {
+        const response = await apiV1Request('/m1/tipos-habitacion');
+        return { ok: true, data: response?.data ?? response ?? [] };
+      } catch (e) {
+        const message = describeError(e);
+        toast({ title: 'No se pudieron consultar los tipos de habitación', detail: message, type: 'error' });
+        return { ok: false, data: [], message };
+      }
+    },
+
+    async upsertRoomType(type) {
+      const nombre = String(type.name ?? '').trim();
+      const capacidad = Number(type.capacity);
+      const motivo = String(type.reason ?? '').trim();
+      if (nombre.length < 3) return fail('Nombre requerido', 'El nombre debe tener al menos 3 caracteres.');
+      if (!Number.isInteger(capacidad) || capacidad < 1) return fail('Capacidad inválida', 'La capacidad debe ser un entero mayor que cero.');
+      const body = {
+        nombre,
+        descripcion: String(type.description ?? '').trim() || null,
+        capacidad,
+        caracteristicas: (type.features ?? []).map((item) => String(item).trim()).filter(Boolean),
+      };
+      const isEdit = isNumericId(type.id);
+      if (isEdit) {
+        if (motivo.length < 5) return fail('Motivo requerido', 'Explica el motivo del cambio (mínimo 5 caracteres).');
+        body.estado = type.active === false ? 'INACTIVO' : 'ACTIVO';
+        body.motivo = motivo;
+      }
+      return run(
+        isEdit ? 'Tipo de habitación actualizado' : 'Tipo de habitación registrado',
+        () => (isEdit ? put(`/m1/tipos-habitacion/${type.id}`, body) : post('/m1/tipos-habitacion', body)),
+        { refreshKeys: ['catalogos', 'habitaciones', 'tarifas'], detail: nombre }
+      );
+    },
+
     /** Al editar solo cambian nombre, precio, vigencia y estado; tipo, temporada y canal definen la tarifa y no se modifican. */
     async upsertRatePlan(plan) {
       const price = Number(plan.price);
@@ -457,6 +532,32 @@ export function createWriteActions(ctx) {
           refreshKeys: ['tarifas', 'habitaciones', 'tarifaDinamica'],
           detail: `${type?.name ?? 'Tipo'} · ${pct > 0 ? '+' : ''}${pct}% sobre las tarifas vigentes`,
         }
+      );
+    },
+
+    async generateNoShowPrediction(reservationId) {
+      return run(
+        'Predicción de no-show generada',
+        () => post('/ai/no-show/generar', { idReserva: reservationId }),
+        { refreshKeys: ['reservas'], detail: `Reserva RES-${String(reservationId).padStart(5, '0')}` }
+      );
+    },
+
+    async generateReservationRateSuggestion(reservationId) {
+      return run(
+        'Sugerencia de tarifa generada',
+        () => post('/ai/tarifas/sugerir', { idReserva: reservationId }),
+        { detail: `Reserva RES-${String(reservationId).padStart(5, '0')}` }
+      );
+    },
+
+    async decideReservationRateSuggestion(suggestionId, decision, reason) {
+      const motivo = String(reason ?? '').trim();
+      if (motivo.length < 5) return fail('Motivo requerido', 'La decisión humana requiere un motivo de al menos 5 caracteres.');
+      return run(
+        decision === 'ACEPTADA' ? 'Sugerencia aceptada y aplicada' : 'Sugerencia rechazada',
+        () => post(`/ai/tarifas/sugerencias/${suggestionId}/decision`, { decision, motivo }),
+        { refreshKeys: ['reservas', 'tarifas'], detail: motivo }
       );
     },
     /** Resuelve una entrada pendiente de la lista de espera: 'Atendida' o 'Cancelada'. */
@@ -770,6 +871,7 @@ export function createWriteActions(ctx) {
             fecha_entrega_esperada: delivery,
             items: input.items.map((i) => ({
               id_articulo: i.inventoryItemId,
+              id_unidad_medida_compra: i.purchaseUnitId || undefined,
               cantidad_solicitada: Number(i.quantity),
               precio_referencia_capturado: money(i.unitCost || 0),
             })),
@@ -787,6 +889,7 @@ export function createWriteActions(ctx) {
           fecha_entrega_esperada: input.deliveryExpected || addDays(TODAY, 3),
           items: input.items.map((i) => ({
             id_articulo: i.inventoryItemId,
+            id_unidad_medida_compra: i.purchaseUnitId || undefined,
             cantidad_solicitada: Number(i.quantity),
             precio_referencia_capturado: money(i.unitCost || 0),
           })),
@@ -1297,8 +1400,12 @@ export function createWriteActions(ctx) {
       return run(
         unit.id ? 'Unidad actualizada' : 'Unidad creada',
         () => unit.id
-          ? put(`/m3/unidades-medida/${encodeURIComponent(unit.id)}`, { nombre: name, simbolo: symbol })
-          : post('/m3/unidades-medida', { nombre: name, simbolo: symbol }),
+          ? put(`/m3/unidades-medida/${encodeURIComponent(unit.id)}`, {
+              nombre: name, simbolo: symbol, magnitud: unit.magnitude, factor_base: Number(unit.baseFactor),
+            })
+          : post('/m3/unidades-medida', {
+              nombre: name, simbolo: symbol, magnitud: unit.magnitude, factor_base: Number(unit.baseFactor),
+            }),
         { refreshKeys: ['catalogo'], detail: `${name} (${symbol})` }
       );
     },
@@ -1553,6 +1660,7 @@ export function createWriteActions(ctx) {
         'Orden de compra recepcionada',
         () =>
           post(`/m3/ordenes-compra/${encodeURIComponent(poId)}/recepciones`, {
+            id_almacen: input.warehouseId,
             numero_guia_factura: input.documentNumber || null,
             items: input.items.map((i) => ({
               id_detalle_orden: i.id,

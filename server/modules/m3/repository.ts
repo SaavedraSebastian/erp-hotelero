@@ -35,7 +35,8 @@ export async function listCatalogo(client: PoolClient) {
     `SELECT id_categoria, nombre, uso, estado FROM g3_servicios.categoria ORDER BY uso, nombre`
   );
   const unidadesRes = await client.query(
-    `SELECT id_unidad_medida, nombre, simbolo, estado FROM g3_servicios.unidad_medida ORDER BY nombre`
+    `SELECT id_unidad_medida, nombre, simbolo, magnitud, factor_base::text AS factor_base, estado
+     FROM g3_servicios.unidad_medida ORDER BY magnitud, factor_base, nombre`
   );
   const almacenesRes = await client.query(
     `SELECT id_almacen, nombre, descripcion, es_principal, estado
@@ -460,7 +461,11 @@ export async function listOrdenesCompra(client: PoolClient, params: PaginationPa
                'id_detalle_orden', d.id_detalle_orden,
                'id_articulo', d.id_articulo,
                'articulo', aa.nombre,
+               'unidad', um.simbolo,
                'cantidad_solicitada', d.cantidad_solicitada::text,
+               'id_unidad_medida_compra', d.id_unidad_medida_compra,
+               'unidad_compra', umc.simbolo,
+               'factor_conversion_stock', d.factor_conversion_stock::text,
                'cantidad_aceptada', COALESCE((
                  SELECT SUM(dr.cantidad_aceptada)
                  FROM g3_servicios.detalle_recepcion dr
@@ -472,6 +477,8 @@ export async function listOrdenesCompra(client: PoolClient, params: PaginationPa
            )
            FROM g3_servicios.detalle_orden_compra d
            JOIN g3_servicios.articulo_almacen aa ON aa.id_articulo = d.id_articulo
+           JOIN g3_servicios.unidad_medida um ON um.id_unidad_medida = aa.id_unidad_medida
+           LEFT JOIN g3_servicios.unidad_medida umc ON umc.id_unidad_medida = d.id_unidad_medida_compra
            WHERE d.numero_orden = oc.numero_orden
          ),
          '[]'::jsonb
@@ -483,10 +490,13 @@ export async function listOrdenesCompra(client: PoolClient, params: PaginationPa
                'id_recepcion', rc.id_recepcion,
                'fecha_hora', rc.fecha_hora::text,
                'numero_guia_factura', rc.numero_guia_factura,
+               'id_almacen', rc.id_almacen,
+               'almacen', al.nombre,
                'estado', rc.estado
              ) ORDER BY rc.fecha_hora DESC
            )
            FROM g3_servicios.recepcion_compra rc
+           LEFT JOIN g3_servicios.almacen al ON al.id_almacen = rc.id_almacen
            WHERE rc.numero_orden = oc.numero_orden
          ),
          '[]'::jsonb

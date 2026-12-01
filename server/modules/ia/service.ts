@@ -215,9 +215,10 @@ export async function sugerirTarifaService(ctx: AuthContext, idReserva: string) 
   const saved = await withTransaction(ctx, async (client) => {
     const ins = await client.query(
       `INSERT INTO g1_reservas.sugerencia_tarifa (
-         id_reserva, tarifa_base, factor_ajuste, tarifa_sugerida, ocupacion_proyectada, anticipacion_dias, aceptada
+          id_reserva, tarifa_base, factor_ajuste, tarifa_sugerida, ocupacion_proyectada,
+          anticipacion_dias, aceptada, justificacion
        )
-       VALUES ($1::bigint, $2::numeric(12,2), $3::numeric(8,4), $4::numeric(12,2), $5::numeric(5,4), $6, NULL)
+        VALUES ($1::bigint, $2::numeric(12,2), $3::numeric(8,4), $4::numeric(12,2), $5::numeric(5,4), $6, NULL, $7)
        RETURNING id_sugerencia::text AS id_sugerencia, id_reserva::text AS id_reserva,
                  tarifa_base::text AS tarifa_base, factor_ajuste::text AS factor_ajuste,
                  tarifa_sugerida::text AS tarifa_sugerida, aceptada, fecha_generacion::text AS fecha_generacion`,
@@ -228,6 +229,7 @@ export async function sugerirTarifaService(ctx: AuthContext, idReserva: string) 
         sugerida.toFixed(2),
         Number(data.ocupacion_actual).toFixed(4),
         data.anticipacion_dias,
+         aiResult.justificacion,
       ]
     );
     return ins.rows[0];
@@ -238,6 +240,75 @@ export async function sugerirTarifaService(ctx: AuthContext, idReserva: string) 
     justificacion: aiResult.justificacion,
     requiereConfirmacionHumana: true,
   };
+}
+
+export async function decidirSugerenciaTarifaService(
+  ctx: AuthContext,
+  idSugerencia: string,
+  decision: 'ACEPTADA' | 'RECHAZADA',
+  motivo: string
+) {
+  return withTransaction(ctx, async (client) => {
+    const result = await client.query<{
+      id_sugerencia: string;
+      id_reserva: string;
+      tarifa_base: string;
+      tarifa_sugerida: string;
+      decision: string | null;
+      estado_reserva: string;
+    }>(
+      `SELECT s.id_sugerencia::text, s.id_reserva::text,
+              s.tarifa_base::text, s.tarifa_sugerida::text,
+              s.decision, r.estado AS estado_reserva
+       FROM g1_reservas.sugerencia_tarifa s
+       JOIN g1_reservas.reserva r ON r.id_reserva = s.id_reserva
+       WHERE s.id_sugerencia = $1::bigint
+       FOR UPDATE OF s, r`,
+      [idSugerencia]
+    );
+    const suggestion = result.rows[0];
+    if (!suggestion) throw new NotFoundError('Sugerencia de tarifa no encontrada.');
+    if (suggestion.decision) {
+      throw new ConflictError('La sugerencia ya tiene una decisión humana registrada.');
+    }
+    if (decision === 'ACEPTADA' && !['PENDIENTE', 'CONFIRMADA'].includes(suggestion.estado_reserva)) {
+      throw new DomainRuleError('La tarifa de una reserva con check-in iniciado ya no puede modificarse.');
+    }
+
+    if (decision === 'ACEPTADA') {
+      await client.query(
+        `UPDATE g1_reservas.detalle_reserva
+         SET precio_noche = $2::numeric(12,2)
+         WHERE id_reserva = $1::bigint`,
+        [suggestion.id_reserva, suggestion.tarifa_sugerida]
+      );
+      await client.query(
+        `INSERT INTO g1_reservas.historial_reserva (
+           id_reserva, accion, valores_anteriores, valores_nuevos, usuario, modulo_origen
+         ) VALUES ($1::bigint, 'TARIFA_IA_ACEPTADA', $2::jsonb, $3::jsonb, $4, 'G1')`,
+        [
+          suggestion.id_reserva,
+          JSON.stringify({ precio_noche: suggestion.tarifa_base }),
+          JSON.stringify({ precio_noche: suggestion.tarifa_sugerida, id_sugerencia: idSugerencia, motivo }),
+          ctx.codigoUsuario,
+        ]
+      );
+    }
+
+    const updated = await client.query(
+      `UPDATE g1_reservas.sugerencia_tarifa
+       SET aceptada = $2::boolean,
+           decision = $3,
+           motivo_decision = $4,
+           usuario_decision = $5,
+           fecha_decision = CURRENT_TIMESTAMP
+       WHERE id_sugerencia = $1::bigint
+       RETURNING id_sugerencia::text, id_reserva::text, decision, motivo_decision,
+                 usuario_decision, fecha_decision::text, tarifa_sugerida::text`,
+      [idSugerencia, decision === 'ACEPTADA', decision, motivo, ctx.codigoUsuario]
+    );
+    return updated.rows[0];
+  });
 }
 
 // 3) M2: Propuesta de asignación Housekeeping (supervisor decide aceptar/modificar/rechazar)

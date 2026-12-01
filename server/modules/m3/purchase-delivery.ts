@@ -6,6 +6,7 @@ import { createTextPdf, escapeEmailHtml, sendTransactionalEmail } from '../m4/do
 type PurchaseLine = {
   articulo: string;
   cantidad: string;
+  unidad: string;
   precio: string;
 };
 
@@ -45,6 +46,7 @@ async function sendToSupplierPortal(order: PreparedOrder) {
       items: order.items.map((item) => ({
         description: item.articulo,
         quantity: Number(item.cantidad),
+        unit: item.unidad,
         unitPrice: Number(item.precio),
       })),
     }),
@@ -108,9 +110,12 @@ export async function deliverPurchaseOrderService(
     }
     const details = await client.query<PurchaseLine>(
       `SELECT aa.nombre AS articulo, d.cantidad_solicitada::text AS cantidad,
+              um.simbolo AS unidad,
               d.precio_referencia_capturado::text AS precio
        FROM g3_servicios.detalle_orden_compra d
        JOIN g3_servicios.articulo_almacen aa ON aa.id_articulo = d.id_articulo
+       JOIN g3_servicios.unidad_medida um
+         ON um.id_unidad_medida = COALESCE(d.id_unidad_medida_compra, aa.id_unidad_medida)
        WHERE d.numero_orden = $1 ORDER BY aa.nombre`,
       [numeroOrden]
     );
@@ -155,7 +160,7 @@ export async function deliverPurchaseOrderService(
               `Entrega prevista: ${prepared.entrega}`,
               '',
               ...prepared.items.map((item) =>
-                `${item.articulo} | ${Number(item.cantidad).toFixed(3)} x S/ ${Number(item.precio).toFixed(2)}`
+                `${item.articulo} | ${Number(item.cantidad).toFixed(3)} ${item.unidad} x S/ ${Number(item.precio).toFixed(2)}`
               ),
               '',
               `TOTAL ESTIMADO: S/ ${Number(prepared.total).toFixed(2)}`,

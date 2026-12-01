@@ -11,8 +11,8 @@ import { mapGuests } from '../services/data-adapter.js';
  * `onSelect(guest)` recibe { id, fullName, profileId?, documentNumber? }.
  * El nodo devuelto expone getValue() y getSelected().
  */
-export function GuestPicker({ source = 'huespedes', placeholder = 'Buscar por nombre, documento o empresa…', onSelect }) {
-  let selected = null;
+export function GuestPicker({ source = 'huespedes', placeholder = 'Buscar por nombre, documento o empresa…', initialGuest = null, onSelect }) {
+  let selected = initialGuest;
   let timer = null;
   let seq = 0;
 
@@ -25,6 +25,7 @@ export function GuestPicker({ source = 'huespedes', placeholder = 'Buscar por no
   });
   const list = h('div', { className: 'picker-list hidden', role: 'listbox' });
   const wrap = h('div', { className: 'picker' }, input, list);
+  if (initialGuest?.fullName) input.value = initialGuest.fullName;
 
   const close = () => list.classList.add('hidden');
 

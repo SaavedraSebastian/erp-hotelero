@@ -18,6 +18,21 @@ export async function sugerirTarifa(req: Request, res: Response, next: NextFunct
   }
 }
 
+export async function decidirSugerenciaTarifa(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json({
+      data: await service.decidirSugerenciaTarifaService(
+        req.authContext!,
+        String(req.params.id),
+        req.body.decision,
+        req.body.motivo
+      ),
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function proponerHousekeeping(req: Request, res: Response, next: NextFunction) {
   try {
     res.status(201).json({ data: await service.proponerHousekeepingService(req.authContext!, req.body) });
