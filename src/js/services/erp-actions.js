@@ -91,6 +91,24 @@ const sameName = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? 
 /**
  * @param {{ getState: () => any, refresh: (keys: string[]) => Promise<any>, toast: (t: object) => void }} ctx
  */
+/**
+ * Normaliza la lista de acompañantes del formulario al formato del backend
+ * (`{ tipo_documento, numero_documento, nombres, apellidos }`). Se descartan
+ * filas incompletas para que el alta no falle por una fila a medias.
+ */
+function toAcompanantes(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((c) => ({
+      tipo_documento: String(c?.tipoDocumento || c?.tipo_documento || 'DNI'),
+      numero_documento: String(c?.numeroDocumento || c?.numero_documento || '').trim(),
+      nombres: String(c?.nombres || '').trim(),
+      apellidos: String(c?.apellidos || '').trim(),
+    }))
+    .filter((c) => c.numero_documento.length >= 4 && c.nombres.length >= 2 && c.apellidos.length >= 2)
+    .slice(0, 10);
+}
+
 export function createWriteActions(ctx) {
   const { getState, refresh, toast } = ctx;
 
@@ -302,6 +320,7 @@ export function createWriteActions(ctx) {
         cantidad_huespedes: guests,
         habitaciones: [{ id_habitacion: room.id, cantidad_huespedes: Math.min(10, guests) }],
         observaciones: input.specialRequests || null,
+        acompanantes: toAcompanantes(input.companions),
       };
 
       const result = await run('Reserva creada', () => post('/m1/reservas', body), {
@@ -373,12 +392,24 @@ export function createWriteActions(ctx) {
         post(`/m1/reservas/${resId}/${path}`, { motivo }), { refreshKeys: ['reservas', 'habitaciones'] });
     },
 
+    /** Reemplaza la lista de acompañantes registrados sobre la reserva. */
+    async updateReservationCompanions(resId, companions) {
+      const list = toAcompanantes(companions);
+      const res = reservationById(resId);
+      if (!res) return fail('Reserva no encontrada', 'Actualiza la página e inténtalo de nuevo.');
+      return run('Acompañantes actualizados', () =>
+        put(`/m1/reservas/${resId}/acompanantes`, { acompanantes: list }), {
+          refreshKeys: ['reservas'],
+          detail: `${res.code} · ${list.length} acompañante(s)`,
+        });
+    },
+
     async performCheckIn(resId, overrideRoomId) {
       const res = reservationById(resId);
       if (!res) return fail('Reserva no encontrada', 'Actualiza la página e inténtalo de nuevo.');
       const detail = res.details?.find((d) => d.roomId === res.roomId) ?? res.details?.[0];
       if (!detail) return fail('Reserva sin habitación', 'La reserva no tiene una habitación asignada.');
-      const body = { id_detalle_reserva: detail.id, acompanantes: [] };
+      const body = { id_detalle_reserva: detail.id, acompanantes: toAcompanantes(res.companions) };
       if (overrideRoomId && overrideRoomId !== detail.roomId) body.id_habitacion = overrideRoomId;
       return run('Check-in registrado', () => post(`/m1/reservas/${resId}/check-in`, body), {
         refreshKeys: ['reservas', 'habitaciones', 'cuentas'],
