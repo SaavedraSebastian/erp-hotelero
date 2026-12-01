@@ -38,9 +38,11 @@ const storeData = {
   currentPermissions: null,
   allRolePermissions: {},
   directoryUsers: [],
+  adminDirectoryRequested: false,
   authLoading: true,
   initStarted: false,
   initialResourceKeys: ['resumen'],
+  activeResourceKeys: ['resumen'],
   loadedResources: new Set(),
   resourceLoadQueue: Promise.resolve(),
 };
@@ -51,20 +53,6 @@ function emit() {
 
 function emitToasts() {
   for (const fn of toastListeners) fn(storeData.toasts);
-}
-
-async function hydrateAdminDirectory(role, authMode) {
-  if (role !== 'admin' && role !== 'auditor') {
-    storeData.directoryUsers = [];
-    emit();
-    return;
-  }
-  const dir = await apiGetDirectory(authMode);
-  if (dir) {
-    storeData.directoryUsers = dir.users ?? [];
-    storeData.allRolePermissions = dir.permissions ?? {};
-    emit();
-  }
 }
 
 function commit(updater, audit, notification) {
@@ -144,7 +132,8 @@ export const erpStore = {
   async init(initialResourceKeys = ['resumen']) {
     if (storeData.initStarted) return;
     storeData.initStarted = true;
-    storeData.initialResourceKeys = [...new Set(['resumen', ...initialResourceKeys])];
+    storeData.initialResourceKeys = [...new Set(initialResourceKeys)];
+    storeData.activeResourceKeys = [...storeData.initialResourceKeys];
     try {
       localStorage.removeItem('sgh_erp_current_user_v1');
       localStorage.removeItem('sgh_erp_demo_state_v1');
@@ -169,7 +158,6 @@ export const erpStore = {
         if (session.allRolePermissions) {
           storeData.allRolePermissions = session.allRolePermissions;
         }
-        await hydrateAdminDirectory(session.user.role, session.authMode);
       }
     });
 
@@ -189,7 +177,7 @@ export const erpStore = {
     setActiveSiteId(siteId);
     storeData.currentUser = { ...storeData.currentUser, activeSiteId: siteId };
     storeData.establishmentConfig = await fetchEstablishmentConfig();
-    await erpStore.refreshState(storeData.loadedResources.size > 0 ? [...storeData.loadedResources] : storeData.initialResourceKeys, { reset: true });
+    await erpStore.refreshState(storeData.activeResourceKeys, { reset: true });
     emit();
   },
 
@@ -210,7 +198,7 @@ export const erpStore = {
   },
 
   async refreshState(keys = ['resumen'], options = {}) {
-    const requestedKeys = [...new Set(keys.length > 0 ? keys : ['resumen'])];
+    const requestedKeys = [...new Set(keys)];
     const { state, source, errors, truncated, forbidden } = await loadERPState({ keys: requestedKeys, reset: Boolean(options.reset) });
     storeData.state = state;
     storeData.loadInfo = { source, errors, truncated, forbidden };
@@ -240,7 +228,8 @@ export const erpStore = {
 
   /** Carga una sola vez los recursos que necesita la ruta actual. */
   ensureResources(keys = []) {
-    const wanted = [...new Set(['resumen', ...keys])];
+    const wanted = [...new Set(keys)];
+    storeData.activeResourceKeys = wanted;
     const run = async () => {
       const missing = wanted.filter((key) => !storeData.loadedResources.has(key));
       if (missing.length === 0 || !storeData.currentUser) return { source: storeData.loadInfo?.source, errors: [] };
@@ -248,6 +237,21 @@ export const erpStore = {
     };
     storeData.resourceLoadQueue = storeData.resourceLoadQueue.then(run, run);
     return storeData.resourceLoadQueue;
+  },
+
+  async ensureAdminDirectory() {
+    if (!storeData.currentUser || storeData.adminDirectoryRequested) return;
+    storeData.adminDirectoryRequested = true;
+    const user = storeData.currentUser;
+    if (user.role !== 'admin' && user.role !== 'auditor') {
+      storeData.directoryUsers = [];
+      return;
+    }
+    const directory = await apiGetDirectory(user.authMode);
+    if (!directory || storeData.currentUser?.id !== user.id) return;
+    storeData.directoryUsers = directory.users ?? [];
+    storeData.allRolePermissions = directory.permissions ?? {};
+    emit();
   },
 
   pushToast(toast) {
@@ -292,15 +296,10 @@ export const erpStore = {
     storeData.currentUser = user;
     storeData.currentPermissions = permissions;
     storeData.allRolePermissions = matrix ?? {};
+    storeData.adminDirectoryRequested = false;
 
     // Con el token ya registrado, cargar los datos reales de la base.
     await erpStore.refreshState(storeData.initialResourceKeys, { reset: true });
-
-    if (user.role === 'admin' || user.role === 'auditor') {
-      hydrateAdminDirectory(user.role, res.data.authMode);
-    } else {
-      storeData.directoryUsers = [];
-    }
 
     emit();
     erpStore.pushToast({ title: `Bienvenido, ${user.name}`, detail: user.roleLabel, type: 'success' });
@@ -317,6 +316,7 @@ export const erpStore = {
     storeData.currentPermissions = null;
     storeData.allRolePermissions = {};
     storeData.directoryUsers = [];
+    storeData.adminDirectoryRequested = false;
     storeData.loadedResources.clear();
     resetPagedLists();
     emit();
@@ -341,7 +341,8 @@ export const erpStore = {
   },
 
   async reloadFromDatabase() {
-    const keys = storeData.loadedResources.size > 0 ? [...storeData.loadedResources] : ['resumen'];
+    const keys = storeData.activeResourceKeys;
+    if (keys.length === 0) return;
     const { source } = await erpStore.refreshState(keys, { reset: true });
     if (source === 'postgresql_database') {
       erpStore.pushToast({ title: 'Datos recargados', detail: 'Se volvió a leer la información desde la base de datos.', type: 'success' });

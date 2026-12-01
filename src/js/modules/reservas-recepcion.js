@@ -78,6 +78,7 @@ const m1Ui = {
   dispIn: TODAY,
   dispOut: new Date(Date.parse(TODAY) + 7 * 86_400_000).toISOString().slice(0, 10),
   dispType: 'Todos',
+  dispRoom: 'Todos',
   checkInRoomOverride: {},
   checkinSearch: '',
   checkoutSearch: '',
@@ -111,7 +112,7 @@ export function renderReservasModule() {
 
     openModal({
       title: editingRoom ? `Editar Habitación ${editingRoom.number}` : 'Registrar Nueva Habitación',
-      subtitle: 'La disponibilidad comercial y física se sincroniza con Housekeeping.',
+      subtitle: 'Número y piso son propios de la habitación. Capacidad y características se comparten por tipo; tarifa y estado físico se gestionan en sus módulos.',
       renderBody: (close) => {
         const form = cloneModal('modal-habitacion');
         const num = getRef(form, 'number');
@@ -121,6 +122,7 @@ export function renderReservasModule() {
         const rate = getRef(form, 'baseRate');
         const hk = getRef(form, 'hkStatus');
         const features = getRef(form, 'features');
+        const editType = getRef(form, 'edit-type-btn');
 
         // Los tipos válidos son los de la base de datos. Capacidad, tarifa base, características y estado físico
         // no pertenecen a la habitación (derivan del tipo, de la tarifa y de housekeeping), por eso no se editan aquí.
@@ -135,6 +137,10 @@ export function renderReservasModule() {
         hk.value = formState.housekeepingStatus;
         features.value = (formState.features || []).join(', ');
 
+        editType?.addEventListener('click', () => {
+          close();
+          void openRoomTypesModal();
+        });
         setText(form, 'submit-btn', editingRoom ? 'Guardar cambios' : 'Registrar habitación');
         getRef(form, 'cancel-btn')?.addEventListener('click', close);
         form.addEventListener('submit', async (e) => {
@@ -915,6 +921,7 @@ export function renderReservasModule() {
       const filterIn = getRef(tabBody, 'filter-in');
       const filterOut = getRef(tabBody, 'filter-out');
       const filterType = getRef(tabBody, 'filter-type');
+      const filterRoom = getRef(tabBody, 'filter-room');
       if (filterIn) {
         filterIn.value = m1Ui.dispIn;
         filterIn.addEventListener('change', (e) => {
@@ -949,6 +956,18 @@ export function renderReservasModule() {
           renderCalendarRows();
         });
       }
+      if (filterRoom) {
+        mount(filterRoom,
+          h('option', { value: 'Todos' }, 'Todas las habitaciones'),
+          ...state.rooms.map((room) => h('option', { value: String(room.id) }, `Hab. ${room.number}`))
+        );
+        filterRoom.value = m1Ui.dispRoom;
+        filterRoom.addEventListener('change', (e) => {
+          m1Ui.dispRoom = e.target.value;
+          resetLocalPager('m1.disponibilidad');
+          renderCalendarRows();
+        });
+      }
 
       const headRow = getRef(tabBody, 'head-row');
 
@@ -963,7 +982,10 @@ export function renderReservasModule() {
           h('th', { className: 'text-right' }, 'Acción rango')
         );
 
-        const filteredRooms = state.rooms.filter((rm) => m1Ui.dispType === 'Todos' || rm.type === m1Ui.dispType);
+        const filteredRooms = state.rooms.filter((rm) =>
+          (m1Ui.dispType === 'Todos' || rm.type === m1Ui.dispType) &&
+          (m1Ui.dispRoom === 'Todos' || String(rm.id) === m1Ui.dispRoom)
+        );
         const roomPager = localPager('m1.disponibilidad', filteredRooms, renderCalendarRows, 10);
         mountRef(tabBody, 'pagination-slot', roomPager.footer);
         mountRef(
