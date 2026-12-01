@@ -144,7 +144,7 @@ pre {
 @media (prefers-reduced-motion: reduce) {
   .boot-spinner,
   .spin,
-  .global-request-loader-bar {
+  .global-request-loader-spinner {
     animation: none;
   }
   *,
