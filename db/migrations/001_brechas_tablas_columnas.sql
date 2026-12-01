@@ -70,7 +70,7 @@ END $$;
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS g4_finanzas.cuenta_por_cobrar (
-  id_cxc                   VARCHAR(36)   PRIMARY KEY DEFAULT gen_random_uuid()::text,
+  id_cuenta_por_cobrar     VARCHAR(36)   PRIMARY KEY DEFAULT gen_random_uuid()::text,
   id_cuenta                VARCHAR(36)   REFERENCES g4_finanzas.cuenta (id_cuenta),
   id_comprobante           VARCHAR(36)   REFERENCES g4_finanzas.comprobante (id_comprobante),
   id_huesped               BIGINT        REFERENCES g1_reservas.huesped (id_huesped),
