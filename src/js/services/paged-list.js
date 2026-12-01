@@ -105,30 +105,38 @@ export function createPagedList({ path, map = (rows) => rows, pageSize = 10, fil
 }
 
 // -------------------------------------------------------------------------------------------
-// Registro: una lista por pantalla; solo se vuelve a leer la que está a la vista.
+// Registro: una instancia por listado. Una pantalla puede mostrar varios listados
+// paginados al mismo tiempo (por ejemplo, consumos e integraciones en el POS).
 // -------------------------------------------------------------------------------------------
 const registry = new Map();
-let activeKey = null;
+const activeKeys = new Set();
 
 export function getPagedList(key, config) {
   if (!registry.has(key)) registry.set(key, createPagedList(config));
   return registry.get(key);
 }
 
-/** Marca cuál lista está visible (null = ninguna). Las demás dejan de redibujarse. */
+/**
+ * Marca un listado como visible. `null` inicia el render de otra pantalla:
+ * desconecta los listados anteriores y vacía el conjunto activo.
+ */
 export function setActivePagedList(key) {
-  if (activeKey && activeKey !== key) registry.get(activeKey)?.bind(null);
-  activeKey = key;
+  if (key === null) {
+    for (const activeKey of activeKeys) registry.get(activeKey)?.bind(null);
+    activeKeys.clear();
+    return;
+  }
+  activeKeys.add(key);
 }
 
-/** Vuelve a leer la lista visible (p. ej. después de guardar un cambio). */
+/** Vuelve a leer todos los listados visibles después de guardar un cambio. */
 export function reloadActivePagedList() {
-  if (activeKey) return registry.get(activeKey)?.load();
-  return undefined;
+  if (activeKeys.size === 0) return undefined;
+  return Promise.all([...activeKeys].map((key) => registry.get(key)?.load()));
 }
 
 /** Descarta todas las listas (al cerrar sesión o cambiar de usuario). */
 export function resetPagedLists() {
   registry.clear();
-  activeKey = null;
+  activeKeys.clear();
 }
