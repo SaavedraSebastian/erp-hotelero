@@ -34,7 +34,9 @@ export const anularComprobanteSchema = z.object({ motivo_nota: motivoSchema.max(
 
 function requireG4User(ctx: { idUsuarioG4?: number | null }): number {
   if (!ctx.idUsuarioG4) {
-    throw new DomainRuleError('Tu usuario no está vinculado a un usuario de Finanzas (g4_finanzas.usuario).');
+    throw new DomainRuleError(
+      'Tu usuario no está vinculado a un operador activo de Finanzas. Solicita a un administrador que lo asigne en Configuración > Usuarios.'
+    );
   }
   return ctx.idUsuarioG4;
 }

@@ -11,7 +11,7 @@ import * as repo from './repository.ts';
 function requireG4UserId(ctx: AuthContext): number {
   if (!ctx.idUsuarioG4) {
     throw new DomainRuleError(
-      'Tu usuario del sistema no tiene asignado un identificador operativo en Finanzas (id_usuario_g4).'
+      'Tu usuario no está vinculado a un operador activo de Finanzas. Solicita a un administrador que lo asigne en Configuración > Usuarios.'
     );
   }
   return ctx.idUsuarioG4;

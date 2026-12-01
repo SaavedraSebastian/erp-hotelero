@@ -30,7 +30,9 @@ async function resolveDirectPayment(
   total: string
 ) {
   if (!ctx.idUsuarioG4) {
-    throw new DomainRuleError('Tu usuario no está vinculado a Finanzas y no puede registrar pagos directos.');
+    throw new DomainRuleError(
+      'Tu usuario no está vinculado a un operador activo de Finanzas. Solicita a un administrador que lo asigne en Configuración > Usuarios antes de registrar pagos directos.'
+    );
   }
   if (!input.medio_pago_directo || !input.id_turno_caja_externo || !input.monto_recibido) {
     throw new DomainRuleError('El pago directo requiere medio de pago, turno de caja e importe recibido.');
@@ -1320,7 +1322,9 @@ export async function procesarEnviosExternosService(ctx: AuthContext, idReferenc
             }
             const idUsuarioG4 = ctx.idUsuarioG4;
             if (!idUsuarioG4) {
-              throw new DomainRuleError('El usuario no está vinculado a Finanzas para registrar el pago directo.');
+              throw new DomainRuleError(
+                'El usuario no está vinculado a un operador activo de Finanzas. Asígnalo en Configuración > Usuarios antes de registrar el pago directo.'
+              );
             }
             const shift = await client.query<{ id_turno_caja: string }>(
               `SELECT id_turno_caja FROM g4_finanzas.turno_caja

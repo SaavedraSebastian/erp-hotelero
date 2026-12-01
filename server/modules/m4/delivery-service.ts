@@ -5,7 +5,11 @@ import type { AuthContext } from '../../shared/types/context.ts';
 import { createTextPdf, escapeEmailHtml, sendTransactionalEmail, type EmailAttachment } from './document-delivery.ts';
 
 function requireG4UserId(ctx: AuthContext): number {
-  if (!ctx.idUsuarioG4) throw new DomainRuleError('Tu usuario no está vinculado a Finanzas.');
+  if (!ctx.idUsuarioG4) {
+    throw new DomainRuleError(
+      'Tu usuario no está vinculado a un operador activo de Finanzas. Solicita a un administrador que lo asigne en Configuración > Usuarios.'
+    );
+  }
   return ctx.idUsuarioG4;
 }
 
