@@ -607,6 +607,42 @@ export function createWriteActions(ctx) {
     // =========================================================================================
     // M2 · Housekeeping y Mantenimiento
     // =========================================================================================
+    async upsertStaff(input) {
+      const nombres = String(input.nombres ?? '').trim();
+      const apellidos = String(input.apellidos ?? '').trim();
+      if (nombres.length < 2 || apellidos.length < 2) return fail('Datos incompletos', 'Ingresa nombres y apellidos válidos.');
+      const body = {
+        nombres,
+        apellidos,
+        area: ['Housekeeping', 'Mantenimiento', 'Recepción'].includes(input.area) ? input.area : 'Housekeeping',
+        especialidad: input.especialidad || null,
+        activo: input.activo !== false,
+        capacidad_tareas: Math.max(1, Number(input.capacidad_tareas || 8)),
+      };
+      const method = isNumericId(input.id) ? put : post;
+      const path = isNumericId(input.id) ? `/m2/personal/${input.id}` : '/m2/personal';
+      return run(
+        isNumericId(input.id) ? 'Personal actualizado' : 'Personal registrado',
+        () => method(path, body),
+        { refreshKeys: ['personal', 'turnos'], detail: `${nombres} ${apellidos} · ${body.area}` }
+      );
+    },
+
+    async scheduleStaff(input) {
+      if (!isNumericId(input.id_personal)) return fail('Personal requerido', 'Selecciona una persona operativa.');
+      if (!input.fecha) return fail('Fecha requerida', 'Selecciona la fecha del turno.');
+      return run(
+        'Turno programado',
+        () => post('/m2/turnos', {
+          id_personal: input.id_personal,
+          fecha: input.fecha,
+          id_turno: ['M', 'T', 'N'].includes(input.id_turno) ? input.id_turno : 'M',
+          observaciones: input.observaciones || null,
+        }),
+        { refreshKeys: ['personal', 'turnos'] }
+      );
+    },
+
     async updateRoomHousekeepingStatus(roomId, statusName) {
       const code = HK_CODE[statusName];
       if (!code) return fail('Estado no válido', `"${statusName}" no es un estado de habitación.`);
@@ -2109,6 +2145,14 @@ export function createWriteActions(ctx) {
       const estado = map[status];
       if (!estado) return unsupported(`Cambiar la campaña a "${status}"`, 'estado no reconocido por la API.');
       return run(`Campaña ${status.toLowerCase()}`, () => post(`/m5/campanas/${id}/estado`, { estado }), { refreshKeys: ['campanas'] });
+    },
+
+    async sendCampaign(id) {
+      return run(
+        'Campaña enviada',
+        () => post(`/m5/campanas/${encodeURIComponent(id)}/enviar`),
+        { refreshKeys: ['campanas'], detail: 'Se procesaron los destinatarios elegibles con consentimiento vigente.' }
+      );
     },
 
     async replyToReview(reviewId, reply) {

@@ -4,6 +4,13 @@ import * as delivery from './delivery-service.ts';
 import { lookupOfficialIdentityService } from './identity-service.ts';
 import * as service from './service.ts';
 
+export async function abrirCuenta(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await service.abrirCuentaService(req.authContext!, req.body);
+    res.status(201).json({ data: result });
+  } catch (err) { next(err); }
+}
+
 export async function listCuentas(req: Request, res: Response, next: NextFunction) {
   try {
     const params = parsePagination(req.query as Record<string, unknown>);

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  bigintIdSchema,
   dateOnlySchema,
   moneyStringSchema,
   motivoSchema,
@@ -10,6 +11,13 @@ import {
 
 export const m4IdParamSchema = z.object({
   id: varcharIdSchema,
+});
+
+export const abrirCuentaBodySchema = z.object({
+  id_huesped: bigintIdSchema,
+  id_reserva: bigintIdSchema.optional().nullable(),
+  id_habitacion: bigintIdSchema.optional().nullable(),
+  motivo: motivoSchema.max(500),
 });
 
 export const createCuentaConsumoBodySchema = z.object({

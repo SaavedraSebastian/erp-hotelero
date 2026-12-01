@@ -545,6 +545,12 @@ export function renderCRMModule() {
             const nextStatus = cp.status === 'Activa' ? 'Finalizada' : 'Activa';
             btn.textContent = cp.status === 'Activa' ? 'Finalizar campaña' : 'Reactivar campaña';
             btn.addEventListener('click', () => erpStore.toggleCampaignStatus(cp.id, nextStatus));
+            const sendBtn = document.createElement('button');
+            sendBtn.type = 'button';
+            sendBtn.className = 'btn btn-outline btn-sm';
+            sendBtn.textContent = 'Enviar ahora';
+            sendBtn.addEventListener('click', () => erpStore.sendCampaign(cp.id));
+            card.appendChild(sendBtn);
           }
           fragment.appendChild(card);
         });

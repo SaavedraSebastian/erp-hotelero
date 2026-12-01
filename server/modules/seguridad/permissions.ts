@@ -76,6 +76,7 @@ export const PERMISSIONS = {
   M5_PERFIL_CONSULTAR: 'm5.perfil.consultar',
   M5_PREFERENCIA_GESTIONAR: 'm5.preferencia.gestionar',
   M5_SEGMENTO_CONSULTAR: 'm5.segmento.consultar',
+  M5_SEGMENTO_GESTIONAR: 'm5.segmento.gestionar',
   M5_FIDELIZACION_CONSULTAR: 'm5.fidelizacion.consultar',
   M5_FIDELIZACION_OPERAR: 'm5.fidelizacion.operar',
   M5_RECLAMO_CONSULTAR: 'm5.reclamo.consultar',

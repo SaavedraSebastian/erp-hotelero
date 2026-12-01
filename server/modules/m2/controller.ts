@@ -2,6 +2,29 @@ import type { NextFunction, Request, Response } from 'express';
 import { parsePagination } from '../../shared/pagination/index.ts';
 import * as service from './service.ts';
 
+export async function listPersonal(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.listPersonalService(req.authContext!) }); } catch (err) { next(err); }
+}
+
+export async function upsertPersonal(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await service.upsertPersonalService(req.authContext!, req.params.id ? String(req.params.id) : null, req.body);
+    res.status(req.params.id ? 200 : 201).json({ data: result });
+  } catch (err) { next(err); }
+}
+
+export async function listTurnos(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.listTurnosService(req.authContext!) }); } catch (err) { next(err); }
+}
+
+export async function programarTurno(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.programarTurnoService(req.authContext!, req.body) }); } catch (err) { next(err); }
+}
+
+export async function reporteOperativo(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.reporteOperativoService(req.authContext!) }); } catch (err) { next(err); }
+}
+
 export async function listEstadosHabitacion(req: Request, res: Response, next: NextFunction) {
   try {
     res.json({ data: await service.getEstadosHabitacionService(req.authContext!) });

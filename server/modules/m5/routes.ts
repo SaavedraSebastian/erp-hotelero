@@ -8,6 +8,7 @@ import * as ctrl from './controller.ts';
 import {
   avanzarReclamoBodySchema,
   cambiarEstadoCampanaBodySchema,
+  clasificarOpinionBodySchema,
   createCampanaBodySchema,
   createOpinionBodySchema,
   createPreferenciaBodySchema,
@@ -16,6 +17,11 @@ import {
   createSolicitudHuespedBodySchema,
   decidirCompensacionBodySchema,
   m5IdParamSchema,
+  upsertAreaBodySchema,
+  upsertBeneficioBodySchema,
+  upsertReglaAcumulacionBodySchema,
+  upsertReglaSegmentacionBodySchema,
+  upsertSegmentoBodySchema,
   responderOpinionBodySchema,
   solicitarCompensacionBodySchema,
   updateSolicitudEstadoBodySchema,
@@ -24,6 +30,21 @@ import {
 export function createM5Router(): Router {
   const router = Router();
   router.use(authenticateJwt);
+
+  router.get('/segmentos/crud', requirePermission(PERMISSIONS.M5_SEGMENTO_CONSULTAR), ctrl.listSegmentosCrud);
+  router.post('/segmentos', requirePermission(PERMISSIONS.M5_SEGMENTO_GESTIONAR), validateBody(upsertSegmentoBodySchema), ctrl.upsertSegmento);
+  router.put('/segmentos/:id', requirePermission(PERMISSIONS.M5_SEGMENTO_GESTIONAR), validateParams(m5IdParamSchema), validateBody(upsertSegmentoBodySchema), ctrl.upsertSegmento);
+  router.post('/segmentacion/ejecutar', requirePermission(PERMISSIONS.M5_SEGMENTO_GESTIONAR), ctrl.ejecutarSegmentacion);
+  router.post('/segmentacion/reglas', requirePermission(PERMISSIONS.M5_SEGMENTO_GESTIONAR), validateBody(upsertReglaSegmentacionBodySchema), ctrl.upsertReglaSegmentacion);
+  router.get('/beneficios', requirePermission(PERMISSIONS.M5_FIDELIZACION_CONSULTAR), ctrl.listBeneficios);
+  router.post('/beneficios', requirePermission(PERMISSIONS.M5_FIDELIZACION_OPERAR), validateBody(upsertBeneficioBodySchema), ctrl.upsertBeneficio);
+  router.put('/beneficios/:id', requirePermission(PERMISSIONS.M5_FIDELIZACION_OPERAR), validateParams(m5IdParamSchema), validateBody(upsertBeneficioBodySchema), ctrl.upsertBeneficio);
+  router.post('/fidelizacion/reglas', requirePermission(PERMISSIONS.M5_FIDELIZACION_OPERAR), validateBody(upsertReglaAcumulacionBodySchema), ctrl.upsertReglaAcumulacion);
+  router.get('/areas', requirePermission(PERMISSIONS.M5_RECLAMO_CONSULTAR), ctrl.listAreas);
+  router.post('/areas', requirePermission(PERMISSIONS.M5_RECLAMO_CREAR), validateBody(upsertAreaBodySchema), ctrl.upsertArea);
+  router.post('/reclamos/procesar-sla', requirePermission(PERMISSIONS.M5_RECLAMO_ATENDER), ctrl.procesarSla);
+  router.post('/opiniones/:id/clasificar', requirePermission(PERMISSIONS.M5_OPINION_CONSULTAR), validateParams(m5IdParamSchema), validateBody(clasificarOpinionBodySchema), ctrl.clasificarOpinion);
+  router.post('/campanas/:id/enviar', requirePermission(PERMISSIONS.M5_CAMPANA_GESTIONAR), validateParams(m5IdParamSchema), ctrl.enviarCampana);
 
   router.get(
     '/perfiles',
