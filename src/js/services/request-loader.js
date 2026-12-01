@@ -71,24 +71,22 @@ export function ensureGlobalLoader() {
   root.id = 'global-request-loader';
   root.className = 'global-request-loader';
 
-  const track = document.createElement('div');
-  track.className = 'global-request-loader-track';
-  track.setAttribute('aria-hidden', 'true');
-  const bar = document.createElement('div');
-  bar.className = 'global-request-loader-bar';
-  track.appendChild(bar);
+  const card = document.createElement('div');
+  card.className = 'global-request-loader-card';
 
   const pill = document.createElement('div');
   pill.className = 'global-request-loader-pill';
   pill.setAttribute('role', 'status');
+  pill.setAttribute('aria-live', 'polite');
   const spinner = document.createElement('span');
-  spinner.className = 'spin global-request-loader-spinner';
+  spinner.className = 'global-request-loader-spinner';
   spinner.setAttribute('aria-hidden', 'true');
   const label = document.createElement('span');
   label.textContent = 'Cargando datos del sistema...';
   pill.append(spinner, label);
 
-  root.append(track, pill);
+  card.appendChild(pill);
+  root.appendChild(card);
   document.body.appendChild(root);
 
   subscribeRequestLoading((loading) => {

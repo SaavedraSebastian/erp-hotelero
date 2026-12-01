@@ -1,5 +1,12 @@
+import type { PoolClient } from 'pg';
 import { getDatabasePool, isDatabaseConfigured } from '../../config/database.ts';
-import { ForbiddenError, ServiceUnavailableError, UnauthorizedError } from '../../shared/errors/app-error.ts';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ServiceUnavailableError,
+  UnauthorizedError,
+} from '../../shared/errors/app-error.ts';
 import type { AuthContext } from '../../shared/types/context.ts';
 
 interface SecuritySchemaLayout {
@@ -16,6 +23,56 @@ interface SecuritySchemaLayout {
 }
 
 let cachedLayout: SecuritySchemaLayout | null = null;
+
+interface FinanceOperatorLayout {
+  activeExprSql: string;
+  nameExprSql: string;
+  codeExprSql: string;
+}
+
+function quoteIdentifier(identifier: string): string {
+  return `"${identifier.replace(/"/g, '""')}"`;
+}
+
+async function detectFinanceOperatorLayout(client: PoolClient): Promise<FinanceOperatorLayout> {
+  const columnsResult = await client.query<{ column_name: string; data_type: string }>(
+    `SELECT column_name, data_type
+     FROM information_schema.columns
+     WHERE table_schema = 'g4_finanzas' AND table_name = 'usuario'`
+  );
+  const columns = new Map(columnsResult.rows.map((column) => [column.column_name, column.data_type]));
+  if (!columns.has('id_usuario')) {
+    throw new ServiceUnavailableError(
+      'No se encontró la tabla operativa g4_finanzas.usuario o su columna id_usuario.',
+      'FINANCE_USER_SCHEMA_UNAVAILABLE'
+    );
+  }
+
+  const activeColumn = ['activo', 'estado', 'habilitado'].find((column) => columns.has(column));
+  if (!activeColumn) {
+    throw new ServiceUnavailableError(
+      'No se pudo determinar qué usuarios de Finanzas están activos.',
+      'FINANCE_USER_STATUS_UNAVAILABLE'
+    );
+  }
+  const activeIdentifier = quoteIdentifier(activeColumn);
+  const activeExprSql = columns.get(activeColumn) === 'boolean'
+    ? `COALESCE(u.${activeIdentifier}, FALSE)`
+    : `UPPER(COALESCE(u.${activeIdentifier}::text, '')) IN ('ACTIVO', 'ACTIVE', 'HABILITADO', 'ENABLED', 'TRUE', '1', 'SI', 'YES')`;
+
+  const codeColumn = ['codigo_usuario', 'codigo', 'username', 'usuario'].find((column) => columns.has(column));
+  const codeExprSql = codeColumn
+    ? `COALESCE(NULLIF(u.${quoteIdentifier(codeColumn)}::text, ''), u.id_usuario::text)`
+    : 'u.id_usuario::text';
+  const nameColumn = ['nombre_completo', 'nombre', 'nombres'].find((column) => columns.has(column));
+  const nameExprSql = nameColumn === 'nombres' && columns.has('apellidos')
+    ? `COALESCE(NULLIF(concat_ws(' ', NULLIF(u.${quoteIdentifier('nombres')}::text, ''), NULLIF(u.${quoteIdentifier('apellidos')}::text, '')), ''), ${codeExprSql})`
+    : nameColumn
+      ? `COALESCE(NULLIF(u.${quoteIdentifier(nameColumn)}::text, ''), ${codeExprSql})`
+      : codeExprSql;
+
+  return { activeExprSql, nameExprSql, codeExprSql };
+}
 
 async function detectSecuritySchemaLayout(): Promise<SecuritySchemaLayout> {
   if (cachedLayout) return cachedLayout;
@@ -320,6 +377,7 @@ export async function listSecurityDirectory(): Promise<
     roleLabel: string;
     department: string;
     active: boolean;
+    idUsuarioG4: string | null;
   }>
 > {
   if (!isDatabaseConfigured()) {
@@ -373,6 +431,7 @@ export async function listSecurityDirectory(): Promise<
       ? 'u.correo::text'
       : `u.${layout.codeColumn}::text`;
     const depExpr = layout.depColumn ? `COALESCE(u.${layout.depColumn}, '')::text` : "''::text";
+    const userG4Expr = userCols.has('id_usuario_g4') ? 'u.id_usuario_g4::text' : 'NULL::text';
 
     const rowsRes = await client.query<{
       id_usuario: string;
@@ -381,6 +440,7 @@ export async function listSecurityDirectory(): Promise<
       email: string | null;
       departamento: string;
       esta_activo: boolean;
+      id_usuario_g4: string | null;
       roles: string[] | null;
     }>(
       `SELECT
@@ -390,11 +450,12 @@ export async function listSecurityDirectory(): Promise<
          ${emailExpr} AS email,
          ${depExpr} AS departamento,
          ${layout.activeExprSql} AS esta_activo,
+         ${userG4Expr} AS id_usuario_g4,
          ARRAY_REMOVE(ARRAY_AGG(DISTINCT r.${rolCode}::text), NULL) AS roles
        FROM seguridad.${layout.userTable} u
        LEFT JOIN seguridad.usuario_rol ur ON ur.${urUserFk} = u.${layout.pkColumn}
        LEFT JOIN seguridad.rol r ON r.${rolPk} = ur.${urRolFk}
-       GROUP BY u.${layout.pkColumn}, u.${layout.codeColumn}, u.${layout.nameColumn}${userCols.has('email') ? ', u.email' : userCols.has('correo') ? ', u.correo' : ''}${layout.depColumn ? `, u.${layout.depColumn}` : ''}
+       GROUP BY u.${layout.pkColumn}, u.${layout.codeColumn}, u.${layout.nameColumn}${userCols.has('email') ? ', u.email' : userCols.has('correo') ? ', u.correo' : ''}${layout.depColumn ? `, u.${layout.depColumn}` : ''}${userCols.has('id_usuario_g4') ? ', u.id_usuario_g4' : ''}
        ORDER BY u.${layout.nameColumn} ASC`
     );
 
@@ -408,8 +469,132 @@ export async function listSecurityDirectory(): Promise<
         roleLabel: rolesList.join(' · ') || 'Usuario ERP',
         department: r.departamento || 'Operaciones',
         active: Boolean(r.esta_activo),
+        idUsuarioG4: r.id_usuario_g4,
       };
     });
+  } finally {
+    client.release();
+  }
+}
+
+export async function listFinanceOperators(): Promise<Array<{ id: number; code: string; name: string }>> {
+  if (!isDatabaseConfigured()) {
+    throw new ServiceUnavailableError(
+      'La conexión PostgreSQL/Supabase aún no está configurada en el servidor.',
+      'DATABASE_NOT_CONFIGURED'
+    );
+  }
+  const securityLayout = await detectSecuritySchemaLayout();
+  if (!securityLayout.hasIdUsuarioG4) {
+    throw new ServiceUnavailableError(
+      'Aplica la migración 033_vinculo_usuario_finanzas.sql antes de asignar operadores de Finanzas.',
+      'FINANCE_USER_LINK_SCHEMA_MISSING'
+    );
+  }
+  const pool = getDatabasePool();
+  const client = await pool.connect();
+  try {
+    const layout = await detectFinanceOperatorLayout(client);
+    const result = await client.query<{ id: number; code: string; name: string }>(
+      `SELECT u.id_usuario::integer AS id,
+              ${layout.codeExprSql} AS code,
+              ${layout.nameExprSql} AS name
+       FROM g4_finanzas.usuario u
+       WHERE ${layout.activeExprSql}
+       ORDER BY ${layout.nameExprSql}, u.id_usuario`
+    );
+    return result.rows;
+  } finally {
+    client.release();
+  }
+}
+
+export async function updateSecurityFinanceLink(
+  userId: string,
+  financeUserId: number | null,
+  actor: Pick<AuthContext, 'authUserId' | 'codigoUsuario'>
+): Promise<{ id: string; idUsuarioG4: number | null }> {
+  if (!isDatabaseConfigured()) {
+    throw new ServiceUnavailableError(
+      'La conexión PostgreSQL/Supabase aún no está configurada en el servidor.',
+      'DATABASE_NOT_CONFIGURED'
+    );
+  }
+  const layout = await detectSecuritySchemaLayout();
+  if (!layout.hasIdUsuarioG4) {
+    throw new ServiceUnavailableError(
+      'Aplica la migración 033_vinculo_usuario_finanzas.sql antes de asignar operadores de Finanzas.',
+      'FINANCE_USER_LINK_SCHEMA_MISSING'
+    );
+  }
+
+  const pool = getDatabasePool();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(412029, 4)');
+
+    const userResult = await client.query<{ id: string; id_usuario_g4: number | null; esta_activo: boolean }>(
+      `SELECT ${layout.pkColumn}::text AS id,
+              id_usuario_g4::integer AS id_usuario_g4,
+              ${layout.activeExprSql} AS esta_activo
+       FROM seguridad.${layout.userTable} u
+       WHERE ${layout.pkColumn}::text = $1
+       FOR UPDATE`,
+      [userId]
+    );
+    const user = userResult.rows[0];
+    if (!user || !user.esta_activo) {
+      throw new NotFoundError('El usuario del sistema no existe o está inactivo.');
+    }
+
+    if (financeUserId !== null) {
+      const financeLayout = await detectFinanceOperatorLayout(client);
+      const financeUser = await client.query<{ id: number }>(
+        `SELECT u.id_usuario::integer AS id
+         FROM g4_finanzas.usuario u
+         WHERE u.id_usuario = $1 AND ${financeLayout.activeExprSql}
+         FOR SHARE`,
+        [financeUserId]
+      );
+      if (!financeUser.rows[0]) {
+        throw new NotFoundError('El operador de Finanzas no existe o está inactivo.');
+      }
+
+      const duplicate = await client.query<{ id: string }>(
+        `SELECT ${layout.pkColumn}::text AS id
+         FROM seguridad.${layout.userTable}
+         WHERE id_usuario_g4 = $1 AND ${layout.pkColumn}::text <> $2
+         LIMIT 1`,
+        [financeUserId, userId]
+      );
+      if (duplicate.rows[0]) {
+        throw new ConflictError('Ese operador de Finanzas ya está vinculado a otro usuario del sistema.');
+      }
+    }
+
+    await client.query(
+      `UPDATE seguridad.${layout.userTable}
+       SET id_usuario_g4 = $1
+       WHERE ${layout.pkColumn}::text = $2`,
+      [financeUserId, userId]
+    );
+    await client.query(
+      `INSERT INTO seguridad.historial_vinculo_finanzas (
+         id_usuario_sistema, id_usuario_g4_anterior, id_usuario_g4_nuevo,
+         id_usuario_actor, codigo_usuario_actor
+       ) VALUES ($1, $2, $3, $4, $5)`,
+      [userId, user.id_usuario_g4, financeUserId, actor.authUserId, actor.codigoUsuario]
+    );
+    await client.query('COMMIT');
+    return { id: userId, idUsuarioG4: financeUserId };
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // ignore rollback error on broken connection
+    }
+    throw error;
   } finally {
     client.release();
   }
