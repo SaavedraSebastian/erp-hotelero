@@ -42,6 +42,8 @@ export interface PaginationParams {
   sortOrder: 'asc' | 'desc';
   fromDate?: string;
   toDate?: string;
+  /** Campo temporal usado por listados que permiten elegir el significado del rango. */
+  dateType?: 'created' | 'arrival' | 'departure' | 'stay';
   status?: string;
   /** Filtros específicos de Servicios: modalidad de la comanda y punto de venta. */
   modalidad?: string;

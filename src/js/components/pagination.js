@@ -71,7 +71,15 @@ export function Pagination({ page, pageSize, total, loading = false, onPage, onP
  * Barra de filtros de un listado paginado: búsqueda (con retardo), estado y rango de fechas opcionales.
  * `list` es el objeto devuelto por createPagedList.
  */
-export function ListFilters({ list, searchPlaceholder = 'Buscar…', statusOptions = null, statusKey = 'status', dates = false }) {
+export function ListFilters({
+  list,
+  searchPlaceholder = 'Buscar…',
+  statusOptions = null,
+  statusKey = 'status',
+  dates = false,
+  dateTypeOptions = null,
+  quickDates = false,
+}) {
   const st = list.state;
   let timer = null;
 
@@ -108,12 +116,52 @@ export function ListFilters({ list, searchPlaceholder = 'Buscar…', statusOptio
         onChange: (e) => list.setFilter(key, e.target.value),
       }));
 
+  const dateType = dates && dateTypeOptions
+    ? h('select', {
+        className: 'select-control text-xs',
+        style: { width: 'auto', minWidth: '10rem' },
+        'aria-label': 'Tipo de fecha',
+        onChange: (e) => list.setFilter('dateType', e.target.value),
+      }, ...dateTypeOptions.map((o, index) =>
+        h('option', {
+          value: o.value,
+          selected: (st.filters.dateType ?? dateTypeOptions[0]?.value) === o.value || (!st.filters.dateType && index === 0),
+        }, o.label)
+      ))
+    : null;
+
+  const isoLocal = (date) => {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+  const preset = (label, startOffset, endOffset = startOffset) =>
+    h('button', {
+      type: 'button',
+      className: 'btn btn-outline-muted btn-xs',
+      onClick: () => {
+        const start = new Date();
+        const end = new Date();
+        start.setDate(start.getDate() + startOffset);
+        end.setDate(end.getDate() + endOffset);
+        list.setFilters({ fromDate: isoLocal(start), toDate: isoLocal(end) });
+      },
+    }, label);
+
+  const hasActiveValue = st.filters.search
+    || (statusKey && st.filters[statusKey])
+    || st.filters.fromDate
+    || st.filters.toDate;
+
   return h('div', { className: 'row-wrap gap-3 items-center' },
     search,
     status,
+    dateType,
     dates ? dateField('fromDate', 'Desde') : null,
     dates ? dateField('toDate', 'Hasta') : null,
-    st.filters.search || (statusKey && st.filters[statusKey]) || st.filters.fromDate || st.filters.toDate
+    quickDates ? h('div', { className: 'row-gap-sm' }, preset('Hoy', 0), preset('Mañana', 1), preset('Próximos 7 días', 0, 6)) : null,
+    hasActiveValue
       ? h('button', {
           type: 'button',
           className: 'btn btn-outline-muted btn-xs',

@@ -32,6 +32,7 @@ export const paginationQuerySchema = z.object({
     .transform((v) => (v && v.length > 0 ? v : undefined)),
   fromDate: dateOnlySchema.optional(),
   toDate: dateOnlySchema.optional(),
+  dateType: z.enum(['created', 'arrival', 'departure', 'stay']).optional(),
   // Uno o varios estados separados por coma (p. ej. "EN_CURSO,CONFIRMADA").
   status: z
     .string()
