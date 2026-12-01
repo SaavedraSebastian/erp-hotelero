@@ -1,4 +1,5 @@
 import { authHeaders } from './auth-client.js';
+import { endRequest, beginRequest } from './request-loader.js';
 import { getActiveSiteId } from './site-context.js';
 
 export class ApiClientError extends Error {
@@ -37,17 +38,20 @@ export async function apiV1Request(path, options = {}) {
   }
 
   const execute = async () => {
-    const controller = new AbortController();
-    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    if (signal) {
-      if (signal.aborted) {
-        controller.abort();
-      } else {
-        signal.addEventListener('abort', () => controller.abort(), { once: true });
-      }
-    }
-
+    // Alimenta el indicador global de cargas mientras la petición está en vuelo.
+    beginRequest();
+    let timer = null;
     try {
+      const controller = new AbortController();
+      timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      if (signal) {
+        if (signal.aborted) {
+          controller.abort();
+        } else {
+          signal.addEventListener('abort', () => controller.abort(), { once: true });
+        }
+      }
+
       const headers = {
         'X-Requested-With': 'SGH-ERP',
         ...authHeaders(),
@@ -98,6 +102,7 @@ export async function apiV1Request(path, options = {}) {
       });
     } finally {
       if (timer) clearTimeout(timer);
+      endRequest();
     }
   };
 

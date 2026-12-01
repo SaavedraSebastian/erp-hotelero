@@ -11,6 +11,7 @@ import { renderHousekeepingModule } from './modules/housekeeping-mantenimiento.j
 import { renderServiciosPOSModule } from './modules/servicios-pos-almacen.js';
 import { renderFinanzasModule } from './modules/facturacion-finanzas.js';
 import { renderCRMModule } from './modules/crm-huespedes.js';
+import { ensureGlobalLoader } from './services/request-loader.js';
 
 const MODULE_TITLES = {
   dashboard: 'Dashboard General',
@@ -126,6 +127,9 @@ function renderApp() {
   mount(appRoot, renderERPLayout(outlet));
   restoreFocusState(focusSnap);
 }
+
+// Indicador único de "cargando" para todas las peticiones al backend.
+ensureGlobalLoader();
 
 erpStore.subscribe(renderApp);
 subscribeRouter((route) => {
