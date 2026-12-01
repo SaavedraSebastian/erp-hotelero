@@ -1,14 +1,15 @@
 import { apiV1Request } from './api-client.js';
 import { authHeaders, getSessionToken } from './auth-client.js';
 import { isSupabaseConfigured } from './data-adapter.js';
+import { trackRequest } from './request-loader.js';
 
 export async function requestModuleAIAnalysis(params) {
-  const res = await fetch('/api/ai/analyze', {
+  const res = await trackRequest(fetch('/api/ai/analyze', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     credentials: 'include',
     body: JSON.stringify(params),
-  });
+  }));
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'No se pudo completar el análisis con Inteligencia Artificial.');
@@ -37,12 +38,12 @@ export async function sendCRMChatMessage(params) {
     };
   }
 
-  const res = await fetch('/api/ai/chat', {
+  const res = await trackRequest(fetch('/api/ai/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     credentials: 'include',
     body: JSON.stringify(params),
-  });
+  }));
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'No se pudo contactar al asistente conversacional.');

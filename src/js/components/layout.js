@@ -237,8 +237,9 @@ export function renderERPLayout(outletNode) {
     mobileMenuBtn.setAttribute('aria-label', 'Mostrar u ocultar el menú');
     mobileMenuBtn.title = 'Mostrar u ocultar el menú';
     mobileMenuBtn.addEventListener('click', () => {
-      // En pantallas anchas oculta/muestra el menú lateral; en móvil abre el panel.
+      // En pantallas anchas oculta/muestra el menú lateral; en móvil alterna el panel.
       if (window.matchMedia('(min-width: 1024px)').matches) {
+        uiState.mobileOpen = false;
         uiState.sidebarCollapsed = !uiState.sidebarCollapsed;
         shellEl?.classList.toggle('sidebar-collapsed', uiState.sidebarCollapsed);
         try {
@@ -248,7 +249,7 @@ export function renderERPLayout(outletNode) {
         }
         return;
       }
-      uiState.mobileOpen = true;
+      uiState.mobileOpen = !uiState.mobileOpen;
       syncMobileDrawer();
     });
   }
@@ -295,13 +296,15 @@ export function renderERPLayout(outletNode) {
           setText(row, 'label', item.label);
           linkBtn.addEventListener('click', () => {
             if (visibleSubs.length > 0) {
-              uiState.expandedModule = item.id;
-              uiState.mobileOpen = false;
-              navigateToView(item.path, defaultTab);
-            } else {
-              uiState.mobileOpen = false;
-              navigate(item.path);
+              // El módulo padre despliega sus submódulos en lugar de saltar al
+              // primero: en móvil además mantiene abierto el panel lateral para
+              // que el usuario pueda ver y elegir todas las opciones.
+              uiState.expandedModule = isExpanded ? null : item.id;
+              refreshSidebarPanels();
+              return;
             }
+            uiState.mobileOpen = false;
+            navigate(item.path);
           });
         }
 
@@ -354,8 +357,17 @@ export function renderERPLayout(outletNode) {
 
   mount(desktopSidebar, buildSidebar(false));
 
+  // Un `emit()` de fondo vuelve a montar todo el shell: si el cajón móvil estaba
+  // abierto hay que reconstruirlo aquí o el usuario pierde el menú sin haberlo
+  // cerrado (y el siguiente clic en el botón ya no coincidía con lo que se veía).
+  syncMobileDrawer();
+
   function syncMobileDrawer() {
+    // En escritorio no existe el cajón: descarta el estado para que, si la
+    // ventana se vuelve a reducir, no reaparezca un panel que nadie cerró.
+    if (window.matchMedia('(min-width: 1024px)').matches) uiState.mobileOpen = false;
     if (!mobileDrawerMount) return;
+    if (mobileMenuBtn) mobileMenuBtn.setAttribute('aria-expanded', String(uiState.mobileOpen));
     if (!uiState.mobileOpen) {
       mobileDrawerMount.replaceChildren();
       return;
