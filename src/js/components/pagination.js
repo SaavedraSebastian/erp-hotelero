@@ -113,7 +113,18 @@ export function ListFilters({
         type: 'date',
         className: 'input-control text-xs',
         value: st.filters[key] ?? '',
-        onChange: (e) => list.setFilter(key, e.target.value),
+        'aria-label': label,
+        onChange: (e) => {
+          const value = e.target.value;
+          const next = { [key]: value };
+          if (key === 'fromDate' && value && st.filters.toDate && value > st.filters.toDate) {
+            next.toDate = value;
+          }
+          if (key === 'toDate' && value && st.filters.fromDate && value < st.filters.fromDate) {
+            next.fromDate = value;
+          }
+          list.setFilters(next);
+        },
       }));
 
   const dateType = dates && dateTypeOptions
