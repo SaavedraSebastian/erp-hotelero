@@ -129,6 +129,12 @@ export const v1Api = {
   ),
   getSedeUsers: (sedeId) => apiV1Request(`/configuracion/sedes/${encodeURIComponent(sedeId)}/usuarios`),
   getSessionMe: () => apiV1Request('/session/me'),
+  getFinanceOperators: () => apiV1Request('/session/finance-operators'),
+  updateUserFinanceLink: (userId, idUsuarioG4) =>
+    apiV1Request(`/session/directory/${encodeURIComponent(userId)}/finance-link`, {
+      method: 'PUT',
+      body: { idUsuarioG4 },
+    }),
   getDashboardResumen: () => apiV1Request('/dashboard/resumen'),
   getBitacoras: (modulo = 'ALL', page = 1, pageSize = 50) =>
     apiV1Request(`/auditoria/bitacoras?modulo=${encodeURIComponent(modulo)}&page=${page}&pageSize=${pageSize}`),

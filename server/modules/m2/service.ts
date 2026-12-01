@@ -467,7 +467,7 @@ export async function cerrarOrdenTrabajoService(
     const costo = Number(input.costo_total);
     if (costo > 0 && !ctx.idUsuarioG4) {
       throw new DomainRuleError(
-        'Tu usuario no está vinculado a Finanzas (id_usuario_g4). Solicita la vinculación antes de cerrar una orden con costo.'
+        'Tu usuario no está vinculado a un operador activo de Finanzas. Solicita a un administrador que lo asigne en Configuración > Usuarios antes de cerrar una orden con costo.'
       );
     }
 

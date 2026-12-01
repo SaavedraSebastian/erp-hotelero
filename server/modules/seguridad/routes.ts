@@ -1,9 +1,27 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { getAllRolePermissions } from '../../auth-rbac.ts';
 import { authenticateJwt } from '../../middleware/authenticate.ts';
+import { validateBody, validateParams } from '../../middleware/validate.ts';
 import { getOperationalTimestampLima } from '../../shared/dates/lima.ts';
 import { ForbiddenError } from '../../shared/errors/app-error.ts';
-import { listSecurityDirectory } from './repository.ts';
+import type { AuthContext } from '../../shared/types/context.ts';
+import { listFinanceOperators, listSecurityDirectory, updateSecurityFinanceLink } from './repository.ts';
+
+const userIdParamsSchema = z.object({ id: z.string().trim().min(1).max(120) });
+const financeLinkBodySchema = z.object({
+  idUsuarioG4: z.number().int().positive().max(2147483647).nullable(),
+});
+
+function requireSecurityUserAdmin(ctx: AuthContext): void {
+  const upperRoles = ctx.roles.map((role) => role.trim().toUpperCase());
+  const allowed =
+    upperRoles.some((role) => ['ADMIN_SISTEMA', 'SUPER_ADMIN', 'ADMINISTRADOR', 'ADMIN'].includes(role)) ||
+    ctx.permisos.includes('seguridad.usuario.administrar');
+  if (!allowed) {
+    throw new ForbiddenError('Solo un administrador puede vincular usuarios con Finanzas.');
+  }
+}
 
 export function createSeguridadRouter(): Router {
   const router = Router();
@@ -50,6 +68,38 @@ export function createSeguridadRouter(): Router {
       next(err);
     }
   });
+
+  router.get('/finance-operators', authenticateJwt, async (req, res, next) => {
+    try {
+      requireSecurityUserAdmin(req.authContext!);
+      res.json({ data: await listFinanceOperators() });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put(
+    '/directory/:id/finance-link',
+    authenticateJwt,
+    validateParams(userIdParamsSchema),
+    validateBody(financeLinkBodySchema),
+    async (req, res, next) => {
+      try {
+        const ctx = req.authContext!;
+        requireSecurityUserAdmin(ctx);
+        const params = userIdParamsSchema.parse(req.params);
+        const body = req.body as z.infer<typeof financeLinkBodySchema>;
+        const result = await updateSecurityFinanceLink(
+          params.id,
+          body.idUsuarioG4,
+          ctx
+        );
+        res.json({ data: result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   return router;
 }

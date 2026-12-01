@@ -34,6 +34,11 @@ const cfgUi = {
   savingRole: null,
   v1Bitacoras: null,
   v1BitacorasLoadedFor: null,
+  financeOperators: [],
+  financeOperatorsRequestedFor: null,
+  financeOperatorsLoading: false,
+  financeOperatorsError: '',
+  savingFinanceUser: null,
 };
 
 const MODULE_META = [
@@ -75,6 +80,47 @@ export function renderConfigPage() {
     const defaultTab = erpStore.getDefaultTab('config') || visibleIds[0] || 'rbac';
     const activeTab = visibleIds.includes(route.tab) ? route.tab : defaultTab;
     const canEditRbac = erpStore.canEdit('config') && erpStore.canEditTab('config', 'rbac');
+    const canManageFinanceLinks = erpStore.canEdit('config') && erpStore.canEditTab('config', 'usuarios');
+    const hasFinanceLinkSupport = currentUser.authMode === 'supabase';
+
+    if (
+      activeTab === 'usuarios' &&
+      hasFinanceLinkSupport &&
+      canManageFinanceLinks &&
+      cfgUi.financeOperatorsRequestedFor !== currentUser.id
+    ) {
+      cfgUi.financeOperatorsRequestedFor = currentUser.id;
+      cfgUi.financeOperatorsLoading = true;
+      cfgUi.financeOperatorsError = '';
+      v1Api.getFinanceOperators()
+        .then((response) => {
+          cfgUi.financeOperators = Array.isArray(response?.data) ? response.data : [];
+          cfgUi.financeOperatorsLoading = false;
+          const currentRoute = getRoute();
+          if (
+            currentRoute.basePath === '/configuracion' &&
+            (currentRoute.tab || defaultTab) === 'usuarios'
+          ) {
+            renderContent();
+          }
+        })
+        .catch((error) => {
+          cfgUi.financeOperatorsLoading = false;
+          cfgUi.financeOperatorsError = error.message || 'No se pudieron cargar los usuarios de Finanzas.';
+          erpStore.pushToast({
+            title: 'No se pudieron cargar los operadores de Finanzas',
+            detail: cfgUi.financeOperatorsError,
+            type: 'error',
+          });
+          const currentRoute = getRoute();
+          if (
+            currentRoute.basePath === '/configuracion' &&
+            (currentRoute.tab || defaultTab) === 'usuarios'
+          ) {
+            renderContent();
+          }
+        });
+    }
 
     const toggleModulePerm = async (role, mod, type) => {
       if (!canEditRbac) return;
@@ -301,6 +347,30 @@ export function renderConfigPage() {
         })
       );
     } else if (activeTab === 'usuarios') {
+      const financeNote = getRef(tabNode, 'finance-note');
+      setVisible(tabNode, 'finance-note', hasFinanceLinkSupport && canManageFinanceLinks);
+      if (hasFinanceLinkSupport && canManageFinanceLinks) {
+        setText(
+          tabNode,
+          'finance-note',
+          cfgUi.financeOperatorsError ||
+            (cfgUi.financeOperatorsLoading
+              ? 'Cargando operadores activos de Finanzas...'
+              : cfgUi.financeOperators.length === 0
+                ? 'No hay operadores activos disponibles en Finanzas para asignar.'
+                : 'Vincula cada usuario con su operador activo. Esta identidad se registra en cobros y turnos de Caja.')
+        );
+        if (cfgUi.financeOperatorsError) {
+          const retryButton = h('button', { type: 'button', className: 'btn btn-outline btn-xs ml-2' }, 'Reintentar');
+          retryButton.addEventListener('click', () => {
+            cfgUi.financeOperatorsRequestedFor = null;
+            cfgUi.financeOperatorsError = '';
+            renderContent();
+          });
+          financeNote?.appendChild(retryButton);
+        }
+      }
+
       mountRef(
         tabNode,
         'tbody',
@@ -310,6 +380,70 @@ export function renderConfigPage() {
           setText(tr, 'email', u.email);
           setText(tr, 'role', u.roleLabel);
           setText(tr, 'staff-id', u.assignedStaffId || u.department || 'N/A');
+          const financeLinkCell = getRef(tr, 'finance-link');
+          if (hasFinanceLinkSupport && canManageFinanceLinks) {
+            const currentOperatorUnavailable = u.idUsuarioG4 != null
+              && !cfgUi.financeOperators.some((operator) => String(operator.id) === String(u.idUsuarioG4));
+            const financeSelect = h(
+              'select',
+              { className: 'select-control text-xs', disabled: !u.active || cfgUi.financeOperatorsLoading || cfgUi.savingFinanceUser === u.id },
+              h('option', { value: '' }, 'Sin vincular'),
+              ...(currentOperatorUnavailable
+                ? [h('option', { value: String(u.idUsuarioG4) }, `Vínculo actual no disponible · ${u.idUsuarioG4}`)]
+                : []),
+              ...cfgUi.financeOperators.map((operator) =>
+                h('option', { value: String(operator.id) }, `${operator.name} · ${operator.code}`)
+              )
+            );
+            financeSelect.value = u.idUsuarioG4 == null ? '' : String(u.idUsuarioG4);
+            const currentFinanceUserId = u.idUsuarioG4 == null ? null : Number(u.idUsuarioG4);
+            const saveLink = h(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-outline btn-xs mt-1',
+                disabled: !u.active || cfgUi.financeOperatorsLoading || cfgUi.savingFinanceUser === u.id,
+              },
+              cfgUi.savingFinanceUser === u.id ? 'Guardando...' : 'Guardar vínculo'
+            );
+            const updateSaveDisabled = () => {
+              const selectedFinanceUserId = financeSelect.value ? Number(financeSelect.value) : null;
+              saveLink.disabled = !u.active
+                || cfgUi.financeOperatorsLoading
+                || cfgUi.savingFinanceUser === u.id
+                || selectedFinanceUserId === currentFinanceUserId;
+            };
+            financeSelect.addEventListener('change', updateSaveDisabled);
+            updateSaveDisabled();
+            saveLink.addEventListener('click', async () => {
+              const nextFinanceUserId = financeSelect.value ? Number(financeSelect.value) : null;
+              if (nextFinanceUserId === currentFinanceUserId) return;
+              cfgUi.savingFinanceUser = u.id;
+              saveLink.disabled = true;
+              financeSelect.disabled = true;
+              try {
+                const result = await v1Api.updateUserFinanceLink(u.id, nextFinanceUserId);
+                u.idUsuarioG4 = result?.data?.idUsuarioG4 == null ? null : String(result.data.idUsuarioG4);
+                erpStore.pushToast({
+                  title: 'Vínculo financiero actualizado',
+                  detail: `${u.name} · ${nextFinanceUserId == null ? 'Sin vincular' : financeSelect.selectedOptions[0]?.textContent}`,
+                  type: 'success',
+                });
+              } catch (error) {
+                erpStore.pushToast({
+                  title: 'No se pudo actualizar el vínculo financiero',
+                  detail: error.message,
+                  type: 'error',
+                });
+              } finally {
+                cfgUi.savingFinanceUser = null;
+                renderContent();
+              }
+            });
+            mount(financeLinkCell, financeSelect, saveLink);
+          } else {
+            setText(tr, 'finance-link', hasFinanceLinkSupport ? u.idUsuarioG4 || 'Sin vincular' : 'No aplica');
+          }
           const isActive = u.active !== false;
           mountRef(tr, 'status', StatusText({ label: isActive ? 'Activo' : 'Inactivo', variant: isActive ? 'success' : 'danger' }));
           return tr;

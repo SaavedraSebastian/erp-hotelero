@@ -2,7 +2,8 @@
   <div class="card-header">
     <div>
       <h2 class="card-title">Directorio de Usuarios Corporativos</h2>
-      <p class="card-subtitle">Cuentas registradas en base de datos SQLite del servidor con credenciales cifradas (PBKDF2).</p>
+      <p class="card-subtitle">Usuarios corporativos y su identidad operativa vinculada en Finanzas.</p>
+      <p class="card-subtitle mt-1 hidden" data-ref="finance-note"></p>
     </div>
   </div>
   <div class="table-scroll">
@@ -13,6 +14,7 @@
           <th>Correo</th>
           <th>Rol Asignado</th>
           <th>ID Personal Operativo</th>
+          <th>Operador de Finanzas</th>
           <th>Estado</th>
         </tr>
       </thead>
@@ -27,6 +29,7 @@
     <td class="font-mono text-slate-600" data-ref="email"></td>
     <td class="text-teal font-medium" data-ref="role"></td>
     <td class="font-mono text-slate-500" data-ref="staff-id"></td>
+    <td data-ref="finance-link"></td>
     <td data-ref="status"></td>
   </tr>
 </template>
