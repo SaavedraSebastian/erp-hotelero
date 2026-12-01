@@ -155,6 +155,7 @@ async function ensureRoomChargeAccount(
     throw new DomainRuleError('El cargo a la habitación exige una estadía activa y su folio abierto.');
   }
   const stayId = await ensureExternalStay(client, idEstadia);
+  let accountState: string;
   if (!/^\d+$/.test(stayId)) {
     const account = await client.query<{ estado: string }>(
       `SELECT estado FROM g4_finanzas.cuenta
@@ -162,24 +163,41 @@ async function ensureRoomChargeAccount(
       [idCuenta]
     );
     if (!account.rows[0]) throw new DomainRuleError('El folio indicado no existe o ya está cerrado.');
-    return;
+    accountState = account.rows[0].estado;
+  } else {
+    const account = await client.query<{ estado: string }>(
+      `SELECT c.estado
+       FROM g1_reservas.estadia e
+       JOIN g4_finanzas.cuenta c
+         ON c.id_reserva = e.id_reserva
+        AND c.id_habitacion = e.id_habitacion
+       WHERE e.id_estadia = $1::bigint
+         AND e.estado = 'EN_CURSO'
+         AND c.id_cuenta = $2
+         AND c.estado IN ('ACTIVA', 'REABIERTA')
+       FOR UPDATE OF c`,
+      [stayId, idCuenta]
+    );
+    if (!account.rows[0]) {
+      throw new DomainRuleError('El folio no corresponde a la estadía activa o ya se encuentra cerrado.');
+    }
+    accountState = account.rows[0].estado;
   }
-  const account = await client.query(
-    `SELECT 1
-     FROM g1_reservas.estadia e
-     JOIN g4_finanzas.cuenta c
-       ON c.id_reserva = e.id_reserva
-      AND c.id_habitacion = e.id_habitacion
-     WHERE e.id_estadia = $1::bigint
-       AND e.estado = 'EN_CURSO'
-       AND c.id_cuenta = $2
-       AND c.estado IN ('ACTIVA', 'REABIERTA')
-     FOR UPDATE OF c`,
-    [stayId, idCuenta]
+
+  // El modelo original de M3 conserva una tabla puente para las cuentas
+  // externas y consumo.id_cuenta_cobro_externa mantiene una FK hacia ella.
+  // Los folios creados por G4 deben reflejarse aquí antes de insertar el
+  // consumo; de lo contrario la entrega de una comanda válida falla con 23503.
+  await client.query(
+    `INSERT INTO g3_servicios.cuenta_cobro (
+       id_cuenta_cobro_externa, estado_cuenta, credito_disponible_consultado
+     ) VALUES ($1, $2, 0)
+     ON CONFLICT (id_cuenta_cobro_externa) DO UPDATE SET
+       estado_cuenta = EXCLUDED.estado_cuenta,
+       fecha_modificacion = CURRENT_TIMESTAMP,
+       usuario_modificacion = CURRENT_USER`,
+    [idCuenta, accountState.toLowerCase()]
   );
-  if (!account.rows[0]) {
-    throw new DomainRuleError('El folio no corresponde a la estadía activa o ya se encuentra cerrado.');
-  }
 }
 
 export async function getCatalogoService(ctx: AuthContext) {
