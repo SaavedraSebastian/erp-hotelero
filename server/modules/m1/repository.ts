@@ -309,13 +309,31 @@ export async function listReservas(client: PoolClient, params: PaginationParams)
   const where: string[] = [];
 
   pushStatusFilter(values, where, 'r.estado', params.status);
-  if (params.fromDate) {
-    values.push(params.fromDate);
-    where.push(`r.fecha_ingreso >= $${values.length}::date`);
-  }
-  if (params.toDate) {
-    values.push(params.toDate);
-    where.push(`r.fecha_salida <= $${values.length}::date`);
+  const dateType = params.dateType ?? 'created';
+  if (dateType === 'stay') {
+    // Una estadía pertenece al rango si se cruza con él, aunque haya empezado antes o termine después.
+    if (params.fromDate) {
+      values.push(params.fromDate);
+      where.push(`r.fecha_salida > $${values.length}::date`);
+    }
+    if (params.toDate) {
+      values.push(params.toDate);
+      where.push(`r.fecha_ingreso <= $${values.length}::date`);
+    }
+  } else {
+    const dateColumn = dateType === 'arrival'
+      ? 'r.fecha_ingreso'
+      : dateType === 'departure'
+        ? 'r.fecha_salida'
+        : `(r.fecha_reserva AT TIME ZONE 'America/Lima')::date`;
+    if (params.fromDate) {
+      values.push(params.fromDate);
+      where.push(`${dateColumn} >= $${values.length}::date`);
+    }
+    if (params.toDate) {
+      values.push(params.toDate);
+      where.push(`${dateColumn} <= $${values.length}::date`);
+    }
   }
   if (params.search) {
     values.push(`%${params.search}%`);
