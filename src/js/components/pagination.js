@@ -116,14 +116,20 @@ export function ListFilters({
         'aria-label': label,
         onChange: (e) => {
           const value = e.target.value;
-          const next = { [key]: value };
           if (key === 'fromDate' && value && st.filters.toDate && value > st.filters.toDate) {
-            next.toDate = value;
+            e.target.setCustomValidity('La fecha Desde no puede ser posterior a la fecha Hasta.');
+            e.target.reportValidity();
+            e.target.value = st.filters.fromDate ?? '';
+            return;
           }
           if (key === 'toDate' && value && st.filters.fromDate && value < st.filters.fromDate) {
-            next.fromDate = value;
+            e.target.setCustomValidity('La fecha Hasta no puede ser anterior a la fecha Desde.');
+            e.target.reportValidity();
+            e.target.value = st.filters.toDate ?? '';
+            return;
           }
-          list.setFilters(next);
+          e.target.setCustomValidity('');
+          list.setFilter(key, value);
         },
       }));
 
