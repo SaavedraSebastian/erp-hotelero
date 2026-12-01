@@ -1044,7 +1044,12 @@ export function renderReservasModule() {
       const { root: view, clone } = loadViewTemplate(VIEW_HTML.reservas);
       tabBody = view;
       // Historial completo, paginado desde el servidor (con búsqueda, estado y fechas).
-      const list = getPagedList('m1.reservas', { path: '/m1/reservas', map: mapReservations, pageSize: 10 });
+      const list = getPagedList('m1.reservas', {
+        path: '/m1/reservas',
+        map: mapReservations,
+        pageSize: 10,
+        filters: { dateType: 'created' },
+      });
 
       const renderReservasTable = (rows) => {
         const tbl = clone('tabla-reservas');
@@ -1100,6 +1105,13 @@ export function renderReservasModule() {
         filters: {
           searchPlaceholder: 'Buscar código, huésped o habitación…',
           dates: true,
+          quickDates: true,
+          dateTypeOptions: [
+            { value: 'created', label: 'Fecha de creación' },
+            { value: 'arrival', label: 'Fecha de llegada' },
+            { value: 'departure', label: 'Fecha de salida' },
+            { value: 'stay', label: 'Estadía en el periodo' },
+          ],
           statusOptions: [
             { value: '', label: 'Todos los estados' },
             { value: 'CONFIRMADA', label: 'Confirmada' },
