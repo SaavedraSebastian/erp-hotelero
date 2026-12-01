@@ -98,6 +98,9 @@ function renderApp() {
   }
 
   const route = getRoute();
+  if (route.basePath === '/configuracion') {
+    void erpStore.ensureAdminDirectory();
+  }
   if (lastPath !== route.pathname) {
     lastPath = route.pathname;
     closeModal();
