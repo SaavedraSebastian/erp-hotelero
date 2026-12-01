@@ -42,6 +42,17 @@ export const paginationQuerySchema = z.object({
     .transform((v) => (v && v.length > 0 ? v : undefined)),
 });
 
+/** Variante para pantallas donde Desde/Hasta forman un único rango cronológico. */
+export const dateRangePaginationQuerySchema = paginationQuerySchema.superRefine((value, ctx) => {
+  if (value.fromDate && value.toDate && value.fromDate > value.toDate) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['toDate'],
+      message: 'La fecha Hasta no puede ser anterior a la fecha Desde.',
+    });
+  }
+});
+
 export function parsePagination(raw: Record<string, unknown>): PaginationParams {
   return paginationQuerySchema.parse(raw);
 }

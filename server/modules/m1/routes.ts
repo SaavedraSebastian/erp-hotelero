@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { authenticateJwt } from '../../middleware/authenticate.ts';
 import { requirePermission } from '../../middleware/authorize.ts';
 import { validateBody, validateParams, validateQuery } from '../../middleware/validate.ts';
-import { paginationQuerySchema } from '../../shared/pagination/index.ts';
+import { dateRangePaginationQuerySchema, paginationQuerySchema } from '../../shared/pagination/index.ts';
 import { registerM1Gestion } from '../gestion/m1.ts';
 import { PERMISSIONS } from '../seguridad/permissions.ts';
 import * as ctrl from './controller.ts';
@@ -54,7 +54,7 @@ export function createM1Router(): Router {
   router.get(
     '/reservas',
     requirePermission(PERMISSIONS.M1_RESERVA_CONSULTAR),
-    validateQuery(paginationQuerySchema),
+    validateQuery(dateRangePaginationQuerySchema),
     ctrl.listReservas
   );
   router.post(
