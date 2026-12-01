@@ -382,10 +382,15 @@ export function renderConfigPage() {
           setText(tr, 'staff-id', u.assignedStaffId || u.department || 'N/A');
           const financeLinkCell = getRef(tr, 'finance-link');
           if (hasFinanceLinkSupport && canManageFinanceLinks) {
+            const currentOperatorUnavailable = u.idUsuarioG4 != null
+              && !cfgUi.financeOperators.some((operator) => String(operator.id) === String(u.idUsuarioG4));
             const financeSelect = h(
               'select',
               { className: 'select-control text-xs', disabled: !u.active || cfgUi.financeOperatorsLoading || cfgUi.savingFinanceUser === u.id },
               h('option', { value: '' }, 'Sin vincular'),
+              ...(currentOperatorUnavailable
+                ? [h('option', { value: String(u.idUsuarioG4) }, `Vínculo actual no disponible · ${u.idUsuarioG4}`)]
+                : []),
               ...cfgUi.financeOperators.map((operator) =>
                 h('option', { value: String(operator.id) }, `${operator.name} · ${operator.code}`)
               )
