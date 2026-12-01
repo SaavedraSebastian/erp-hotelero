@@ -2,6 +2,43 @@ import type { NextFunction, Request, Response } from 'express';
 import { parsePagination } from '../../shared/pagination/index.ts';
 import * as service from './service.ts';
 
+export async function listSegmentosCrud(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.listSegmentosCrudService(req.authContext!) }); } catch (err) { next(err); }
+}
+export async function upsertSegmento(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.upsertSegmentoService(req.authContext!, req.params.id ? Number(req.params.id) : null, req.body) }); } catch (err) { next(err); }
+}
+export async function ejecutarSegmentacion(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.ejecutarSegmentacionService(req.authContext!) }); } catch (err) { next(err); }
+}
+export async function upsertReglaSegmentacion(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.upsertReglaSegmentacionService(req.authContext!, req.body) }); } catch (err) { next(err); }
+}
+export async function listBeneficios(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.listBeneficiosCrudService(req.authContext!) }); } catch (err) { next(err); }
+}
+export async function upsertBeneficio(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.upsertBeneficioService(req.authContext!, req.params.id ? Number(req.params.id) : null, req.body) }); } catch (err) { next(err); }
+}
+export async function upsertReglaAcumulacion(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.upsertReglaAcumulacionService(req.authContext!, req.body) }); } catch (err) { next(err); }
+}
+export async function listAreas(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.listAreasService(req.authContext!) }); } catch (err) { next(err); }
+}
+export async function upsertArea(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.upsertAreaService(req.authContext!, req.body) }); } catch (err) { next(err); }
+}
+export async function procesarSla(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.procesarSlaService(req.authContext!) }); } catch (err) { next(err); }
+}
+export async function clasificarOpinion(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.clasificarOpinionService(req.authContext!, Number(req.params.id), req.body) }); } catch (err) { next(err); }
+}
+export async function enviarCampana(req: Request, res: Response, next: NextFunction) {
+  try { res.json({ data: await service.enviarCampanaService(req.authContext!, Number(req.params.id)) }); } catch (err) { next(err); }
+}
+
 export async function listPerfiles(req: Request, res: Response, next: NextFunction) {
   try {
     const params = parsePagination(req.query as Record<string, unknown>);

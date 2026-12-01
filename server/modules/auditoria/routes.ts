@@ -10,6 +10,8 @@ import { PERMISSIONS } from '../seguridad/permissions.ts';
 
 const bitacoraQuerySchema = paginationQuerySchema.extend({
   modulo: z.enum(['ALL', 'M1', 'M2', 'M3', 'M4', 'M5']).default('ALL'),
+  usuario: z.string().trim().max(100).optional(),
+  operacion: z.string().trim().max(100).optional(),
 });
 
 export interface BitacoraEntry {
@@ -135,16 +137,25 @@ export async function listBitacorasPorModulo(
   ctx: AuthContext,
   modulo: 'ALL' | 'M1' | 'M2' | 'M3' | 'M4' | 'M5',
   page: number,
-  pageSize: number
+  pageSize: number,
+  filter: { usuario?: string; operacion?: string; fromDate?: string; toDate?: string } = {}
 ) {
   const offset = (page - 1) * pageSize;
   const { rows, total } = await withReadOnlyClient(async (client) => {
+    const values: unknown[] = [modulo];
+    const filters: string[] = [`($1 = 'ALL' OR modulo = $1)`];
+    if (filter.usuario) { values.push(`%${filter.usuario}%`); filters.push(`usuario ILIKE $${values.length}`); }
+    if (filter.operacion) { values.push(`%${filter.operacion}%`); filters.push(`accion ILIKE $${values.length}`); }
+    if (filter.fromDate) { values.push(filter.fromDate); filters.push(`fecha_hora::date >= $${values.length}::date`); }
+    if (filter.toDate) { values.push(filter.toDate); filters.push(`fecha_hora::date <= $${values.length}::date`); }
+    const where = filters.join(' AND ');
+    values.push(pageSize, offset);
     const countRes = await client.query<{ total: string }>(
       `${UNIFIED_BITACORA_CTE}
        SELECT COUNT(*)::text AS total
        FROM bitacoras
-       WHERE ($1 = 'ALL' OR modulo = $1)`,
-      [modulo]
+       WHERE ${where}`,
+      values.slice(0, values.length - 2)
     );
     const dataRes = await client.query<{
       id: string;
@@ -160,10 +171,10 @@ export async function listBitacorasPorModulo(
       `${UNIFIED_BITACORA_CTE}
        SELECT id, modulo, fuente, fecha_hora, usuario, accion, entidad_ref, detalle, impacto_privacidad
        FROM bitacoras
-       WHERE ($1 = 'ALL' OR modulo = $1)
+      WHERE ${where}
        ORDER BY sort_ts DESC
-       LIMIT $2 OFFSET $3`,
-      [modulo, pageSize, offset]
+      LIMIT $${values.length - 1} OFFSET $${values.length}`,
+      values
     );
     return {
       total: Number(countRes.rows[0]?.total ?? 0),
@@ -200,6 +211,8 @@ export function createAuditoriaRouter(): Router {
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const pagination = parsePagination(req.query as Record<string, unknown>);
+        const usuario = typeof req.query.usuario === 'string' ? req.query.usuario.trim() : undefined;
+        const operacion = typeof req.query.operacion === 'string' ? req.query.operacion.trim() : undefined;
         const modulo = ((req.query.modulo as string | undefined)?.toUpperCase() || 'ALL') as
           | 'ALL'
           | 'M1'
@@ -207,7 +220,13 @@ export function createAuditoriaRouter(): Router {
           | 'M3'
           | 'M4'
           | 'M5';
-        res.json(await listBitacorasPorModulo(req.authContext!, modulo, pagination.page, pagination.pageSize));
+        res.json(await listBitacorasPorModulo(
+          req.authContext!,
+          modulo,
+          pagination.page,
+          pagination.pageSize,
+          { usuario, operacion, fromDate: pagination.fromDate, toDate: pagination.toDate }
+        ));
       } catch (err) {
         next(err);
       }

@@ -185,6 +185,47 @@ export async function getCuentasService(ctx: AuthContext, params: PaginationPara
   return buildPaginatedResponse(rows, total, params.page, params.pageSize);
 }
 
+export async function abrirCuentaService(
+  ctx: AuthContext,
+  input: { id_huesped: string; id_reserva?: string | null; id_habitacion?: string | null; motivo: string }
+) {
+  const idUsuario = requireG4UserId(ctx);
+  return withTransaction(ctx, async (client) => {
+    const guest = await client.query(`SELECT id_huesped FROM g1_reservas.huesped WHERE id_huesped=$1::bigint`, [input.id_huesped]);
+    if (!guest.rows[0]) throw new NotFoundError('Huésped no encontrado.');
+    if (input.id_reserva) {
+      const reservation = await client.query(
+        `SELECT id_reserva FROM g1_reservas.reserva WHERE id_reserva=$1::bigint AND id_huesped=$2::bigint`,
+        [input.id_reserva,input.id_huesped]
+      );
+      if (!reservation.rows[0]) throw new DomainRuleError('La reserva no pertenece al huésped indicado.');
+    }
+    if (input.id_habitacion) {
+      const room = await client.query(`SELECT id_habitacion FROM g1_reservas.habitacion WHERE id_habitacion=$1::bigint`, [input.id_habitacion]);
+      if (!room.rows[0]) throw new NotFoundError('Habitación no encontrada.');
+    }
+    const existing = await client.query<{ id_cuenta: string }>(
+      `SELECT id_cuenta FROM g4_finanzas.cuenta
+       WHERE id_huesped=$1::bigint AND estado IN ('VIGENTE','AJUSTE') LIMIT 1`,
+      [input.id_huesped]
+    );
+    if (existing.rows[0]) throw new DomainRuleError('El huésped ya tiene una cuenta abierta o en ajuste.');
+    const inserted = await client.query(
+      `INSERT INTO g4_finanzas.cuenta(id_huesped,id_reserva,id_habitacion,estado,saldo_pendiente,fecha_apertura)
+       VALUES($1::bigint,$2::bigint,$3::bigint,'VIGENTE',0,CURRENT_TIMESTAMP)
+       RETURNING id_cuenta,estado,saldo_pendiente::text AS saldo_pendiente`,
+      [input.id_huesped,input.id_reserva ?? null,input.id_habitacion ?? null]
+    );
+    const cuenta = inserted.rows[0];
+    await client.query(
+      `INSERT INTO g4_finanzas.historial_cuenta(id_cuenta,id_usuario,tipo_movimiento,importe,motivo,detalle)
+       VALUES($1,$2,'ACTUALIZACION',0,$3,$4::jsonb)`,
+      [cuenta.id_cuenta,idUsuario,input.motivo.trim(),JSON.stringify({ operacion:'APERTURA_CUENTA_MANUAL',usuario:ctx.codigoUsuario })]
+    );
+    return cuenta;
+  });
+}
+
 export async function getCuentaDetalleService(ctx: AuthContext, idCuenta: string) {
   const detail = await withReadOnlyClient((client) => repo.getCuentaDetalle(client, idCuenta), ctx);
   if (!detail) throw new NotFoundError('Cuenta no encontrada.');

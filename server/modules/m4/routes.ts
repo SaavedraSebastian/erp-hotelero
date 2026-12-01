@@ -8,6 +8,7 @@ import { PERMISSIONS } from '../seguridad/permissions.ts';
 import * as ctrl from './controller.ts';
 import {
   ajusteCuentaBodySchema,
+  abrirCuentaBodySchema,
   abrirTurnoCajaBodySchema,
   anularCobroBodySchema,
   cerrarTurnoCajaBodySchema,
@@ -28,6 +29,13 @@ import {
 export function createM4Router(): Router {
   const router = Router();
   router.use(authenticateJwt);
+
+  router.post(
+    '/cuentas/abrir',
+    requirePermission(PERMISSIONS.M4_CUENTA_OPERAR),
+    validateBody(abrirCuentaBodySchema),
+    ctrl.abrirCuenta
+  );
 
   router.post(
     '/identidad/consultar',

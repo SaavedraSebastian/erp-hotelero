@@ -9,6 +9,113 @@ export async function getEstadosHabitacionService(ctx: AuthContext) {
   return withReadOnlyClient((client) => repo.listEstadosHabitacion(client), ctx);
 }
 
+export async function listPersonalService(ctx: AuthContext) {
+  return withReadOnlyClient(async (client) => {
+    const res = await client.query(
+      `SELECT id_personal::text AS id, nombres, apellidos,
+              (nombres || ' ' || apellidos) AS nombre,
+              COALESCE(area, 'Housekeeping') AS area,
+              especialidad, capacidad_tareas, activo
+       FROM g2_housekeeping.personal_operativo
+       ORDER BY nombres, apellidos`
+    );
+    return res.rows;
+  }, ctx);
+}
+
+export async function upsertPersonalService(
+  ctx: AuthContext,
+  idPersonal: string | null,
+  input: { nombres: string; apellidos: string; area: string; especialidad?: string | null; activo: boolean; capacidad_tareas: number }
+) {
+  return withTransaction(ctx, async (client) => {
+    if (idPersonal) {
+      const res = await client.query(
+        `UPDATE g2_housekeeping.personal_operativo
+         SET nombres=$2, apellidos=$3, area=$4, especialidad=$5,
+             activo=$6, capacidad_tareas=$7
+         WHERE id_personal=$1::bigint
+         RETURNING id_personal::text AS id, nombres, apellidos, area, especialidad, activo, capacidad_tareas`,
+        [idPersonal, input.nombres, input.apellidos, input.area, input.especialidad ?? null, input.activo, input.capacidad_tareas]
+      );
+      if (!res.rows[0]) throw new NotFoundError('Personal operativo no encontrado.');
+      return res.rows[0];
+    }
+    const res = await client.query(
+      `INSERT INTO g2_housekeeping.personal_operativo
+       (nombres, apellidos, area, especialidad, activo, capacidad_tareas)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       RETURNING id_personal::text AS id, nombres, apellidos, area, especialidad, activo, capacidad_tareas`,
+      [input.nombres, input.apellidos, input.area, input.especialidad ?? null, input.activo, input.capacidad_tareas]
+    );
+    return res.rows[0];
+  });
+}
+
+export async function listTurnosService(ctx: AuthContext) {
+  return withReadOnlyClient(async (client) => {
+    const res = await client.query(
+      `SELECT pt.id_personal_turno::text AS id, pt.id_personal::text AS id_personal,
+              (po.nombres || ' ' || po.apellidos) AS personal,
+              pt.fecha::text AS fecha, pt.id_turno, pt.estado, pt.observaciones
+       FROM g2_housekeeping.personal_turno pt
+       JOIN g2_housekeeping.personal_operativo po ON po.id_personal=pt.id_personal
+       ORDER BY pt.fecha DESC, pt.id_turno, personal`
+    );
+    return res.rows;
+  }, ctx);
+}
+
+export async function programarTurnoService(
+  ctx: AuthContext,
+  input: { id_personal: string; fecha: string; id_turno: 'M' | 'T' | 'N'; observaciones?: string | null }
+) {
+  return withTransaction(ctx, async (client) => {
+    const person = await client.query(`SELECT activo FROM g2_housekeeping.personal_operativo WHERE id_personal=$1::bigint`, [input.id_personal]);
+    if (!person.rows[0]) throw new NotFoundError('Personal operativo no encontrado.');
+    if (!person.rows[0].activo) throw new DomainRuleError('El personal se encuentra desactivado.');
+    const res = await client.query(
+      `INSERT INTO g2_housekeeping.personal_turno (id_personal, fecha, id_turno, observaciones)
+       VALUES ($1::bigint,$2::date,$3,$4)
+       ON CONFLICT (id_personal, fecha, id_turno)
+       DO UPDATE SET observaciones=EXCLUDED.observaciones, estado='PROGRAMADO'
+       RETURNING id_personal_turno::text AS id, id_personal::text AS id_personal, fecha::text AS fecha, id_turno, estado, observaciones`,
+      [input.id_personal, input.fecha, input.id_turno, input.observaciones ?? null]
+    );
+    return res.rows[0];
+  });
+}
+
+export async function reporteOperativoService(ctx: AuthContext) {
+  return withReadOnlyClient(async (client) => {
+    const limpieza = await client.query(
+      `SELECT estado, COUNT(*)::int AS total
+       FROM g2_housekeeping.orden_limpieza
+       WHERE fecha_programada >= CURRENT_DATE - 30
+       GROUP BY estado ORDER BY estado`
+    );
+    const tiempos = await client.query(
+      `SELECT COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (fecha_hora_fin-fecha_hora_inicio))/60),2),0)::float AS minutos_promedio,
+              COUNT(*) FILTER (WHERE fecha_hora_fin IS NOT NULL)::int AS completadas
+       FROM g2_housekeeping.orden_limpieza
+       WHERE fecha_hora_inicio IS NOT NULL`
+    );
+    const incidencias = await client.query(
+      `SELECT criticidad, estado, COUNT(*)::int AS total
+       FROM g2_housekeeping.incidencia
+       WHERE fecha_hora_registro >= CURRENT_TIMESTAMP - INTERVAL '30 days'
+       GROUP BY criticidad, estado`
+    );
+    const mantenimiento = await client.query(
+      `SELECT estado, COUNT(*)::int AS total
+       FROM g2_housekeeping.orden_trabajo
+       WHERE fecha_hora_creacion >= CURRENT_TIMESTAMP - INTERVAL '30 days'
+       GROUP BY estado`
+    );
+    return { limpieza: limpieza.rows, tiempos: tiempos.rows[0], incidencias: incidencias.rows, mantenimiento: mantenimiento.rows };
+  }, ctx);
+}
+
 export async function cambiarEstadoHabitacionService(
   ctx: AuthContext,
   idHabitacion: string,

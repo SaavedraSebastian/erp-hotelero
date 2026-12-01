@@ -9,6 +9,7 @@ import { loadAndValidateEnv } from './server/config/env.ts';
 import { startM3IntegrationWorker } from './server/modules/m3/integration-worker.ts';
 import { startM2PreventiveWorker } from './server/modules/m2/preventive-worker.ts';
 import { startM4AutomationWorker } from './server/modules/m4/automation-worker.ts';
+import { startM5AutomationWorker } from './server/modules/m5/automation-worker.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,6 +22,7 @@ async function startServer() {
   const stopM3Worker = startM3IntegrationWorker();
   const stopM2Worker = startM2PreventiveWorker();
   const stopM4Worker = startM4AutomationWorker();
+  const stopM5Worker = startM5AutomationWorker();
 
   const distPath = path.resolve(__dirname, 'dist');
   const indexPath = path.join(distPath, 'index.html');
@@ -69,6 +71,7 @@ async function startServer() {
     stopM3Worker();
     stopM2Worker();
     stopM4Worker();
+    stopM5Worker();
 
     console.info(
       JSON.stringify({

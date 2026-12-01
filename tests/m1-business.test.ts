@@ -2,6 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { sugerirAjuste, updateTipoHabitacionSchema } from '../server/modules/gestion/m1.ts';
 import { createReservationBodySchema, updateReservationBodySchema } from '../server/modules/m1/schemas.ts';
+import { upsertPersonalBodySchema, programarTurnoBodySchema } from '../server/modules/m2/schemas.ts';
+import {
+  upsertSegmentoBodySchema,
+  upsertReglaSegmentacionBodySchema,
+  upsertBeneficioBodySchema,
+  upsertAreaBodySchema,
+  upsertReglaAcumulacionBodySchema,
+  clasificarOpinionBodySchema,
+} from '../server/modules/m5/schemas.ts';
+import { abrirCuentaBodySchema } from '../server/modules/m4/schemas.ts';
 
 const validReservation = {
   id_huesped: '1',
@@ -80,4 +90,52 @@ test('RIA-RR-01 aplica los tramos explicables de ocupación', () => {
   assert.equal(sugerirAjuste(0.6), 0);
   assert.equal(sugerirAjuste(0.45), -5);
   assert.equal(sugerirAjuste(0.2), -10);
+});
+
+test('G2 exige datos completos al crear personal y turnos', () => {
+  assert.equal(upsertPersonalBodySchema.safeParse({
+    nombres: 'Ana', apellidos: 'Torres', area: 'Housekeeping', capacidad_tareas: 8,
+  }).success, true);
+  assert.equal(programarTurnoBodySchema.safeParse({
+    id_personal: '12', fecha: '2026-12-02', id_turno: 'M',
+  }).success, true);
+  assert.equal(programarTurnoBodySchema.safeParse({
+    id_personal: '12', fecha: 'fecha-mal', id_turno: 'X',
+  }).success, false);
+});
+
+test('G5 valida segmentos, beneficios, áreas y reglas', () => {
+  assert.equal(upsertSegmentoBodySchema.safeParse({
+    codigo_segmento: 'VIP', nombre: 'Huéspedes VIP',
+  }).success, true);
+  assert.equal(upsertReglaSegmentacionBodySchema.safeParse({
+    nombre: 'VIP recurrente', idSegmento: 1, condiciones: { min_estadias: 5 },
+  }).success, true);
+  assert.equal(upsertBeneficioBodySchema.safeParse({
+    codigo_beneficio: 'UPGRADE', nombre: 'Upgrade', puntos_requeridos: 500,
+  }).success, true);
+  assert.equal(upsertAreaBodySchema.safeParse({
+    codigo_area: 'CRM', nombre: 'Atención al huésped',
+  }).success, true);
+  assert.equal(upsertReglaAcumulacionBodySchema.safeParse({
+    codigo: 'ESTADIA', nombre: 'Puntos por estadía', factor: 10,
+    vigencia_desde: '2026-12-01',
+  }).success, true);
+  assert.equal(upsertReglaAcumulacionBodySchema.safeParse({
+    codigo: 'ESTADIA', nombre: 'Puntos por estadía', factor: 10,
+    vigencia_desde: '2026-12-10', vigencia_hasta: '2026-12-01',
+  }).success, false);
+});
+
+test('G5 acepta clasificación automática neutral sin texto externo', () => {
+  assert.equal(clasificarOpinionBodySchema.safeParse({ texto: null }).success, true);
+});
+
+test('G4 exige huésped al abrir una cuenta manual', () => {
+  assert.equal(abrirCuentaBodySchema.safeParse({
+    id_huesped: '20', motivo: 'Apertura administrativa',
+  }).success, true);
+  assert.equal(abrirCuentaBodySchema.safeParse({
+    motivo: 'Apertura administrativa',
+  }).success, false);
 });
