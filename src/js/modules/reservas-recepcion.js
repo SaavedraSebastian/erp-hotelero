@@ -268,18 +268,35 @@ export function renderReservasModule() {
         const companionsList = getRef(form, 'companions-list');
         const companionsEmpty = getRef(form, 'companions-empty');
         const companionsCount = getRef(form, 'companions-count');
+        const capacityHint = getRef(form, 'capacity-hint');
         const companionsHint = () => {
           const total = companionsList?.children.length ?? 0;
+          const room = state.rooms.find((item) => item.id === roomSel.value);
+          const guestCount =
+            Number(adults.value || formState.adults) + Number(children.value || formState.children);
+          const capacity = Number(room?.capacity ?? 0);
           const expected = Math.max(
             0,
-            Number(adults.value || formState.adults) + Number(children.value || formState.children) - 1
+            guestCount - 1
           );
+          const capacityLimit = Math.min(10, Math.max(0, capacity - 1));
+          const companionLimit = Math.min(expected, capacityLimit);
+          const overCapacity = Boolean(room) && guestCount > capacity;
           if (companionsEmpty) companionsEmpty.classList.toggle('hidden', total > 0);
           if (companionsCount) {
             companionsCount.textContent = `Registra ${expected} acompañante(s); llevas ${total}.`;
           }
+          if (capacityHint) {
+            capacityHint.textContent = room
+              ? overCapacity
+                ? `Excede la capacidad de Hab. ${room.number} (${capacity}). Reduce la cantidad de huéspedes.`
+                : `Ocupación: ${guestCount} de ${capacity} huésped(es).`
+              : 'Selecciona una habitación para consultar su capacidad.';
+            capacityHint.classList.toggle('text-warning', overCapacity);
+            capacityHint.classList.toggle('text-slate-500', !overCapacity);
+          }
           const addBtn = getRef(form, 'add-companion-btn');
-          if (addBtn) addBtn.disabled = total >= 10;
+          if (addBtn) addBtn.disabled = total >= companionLimit;
         };
         const readCompanions = () =>
           [...(companionsList?.querySelectorAll('[data-companion]') ?? [])].map((row) => ({
@@ -288,12 +305,16 @@ export function renderReservasModule() {
             nombres: row.querySelector('[data-field="nombres"]')?.value || '',
             apellidos: row.querySelector('[data-field="apellidos"]')?.value || '',
           }));
-        const addCompanionRow = (value = {}) => {
+        const addCompanionRow = (value = {}, existing = false) => {
           if (!companionsList) return;
-          if (companionsList.children.length >= 10) {
+          const room = state.rooms.find((item) => item.id === roomSel.value);
+          const capacityLimit = Math.min(10, Math.max(0, Number(room?.capacity ?? 0) - 1));
+          if (companionsList.children.length >= 10 || (!existing && companionsList.children.length >= capacityLimit)) {
             erpStore.pushToast({
-              title: 'Límite de acompañantes',
-              detail: 'Solo se admiten hasta 10 acompañantes por reserva.',
+              title: 'Capacidad de habitación alcanzada',
+              detail: room
+                ? `La habitación ${room.number} admite como máximo ${Math.min(10, capacityLimit)} acompañante(s) además del titular.`
+                : 'Selecciona una habitación antes de agregar acompañantes.',
               type: 'warning',
             });
             return;
@@ -372,7 +393,7 @@ export function renderReservasModule() {
           companionsHint();
         };
         getRef(form, 'add-companion-btn')?.addEventListener('click', () => addCompanionRow());
-        formState.companions.forEach(addCompanionRow);
+        formState.companions.forEach((companion) => addCompanionRow(companion, true));
         companionsHint();
 
         const initialGuest = editingReservation
@@ -411,7 +432,10 @@ export function renderReservasModule() {
           );
           rate.value = String(plan?.price ?? rm?.baseRate ?? '');
         };
-        roomSel.addEventListener('change', refreshRate);
+        roomSel.addEventListener('change', () => {
+          refreshRate();
+          companionsHint();
+        });
         channel.addEventListener('change', refreshRate);
         inDate.addEventListener('change', refreshRate);
         getRef(form, 'cancel-btn')?.addEventListener('click', close);
@@ -441,6 +465,24 @@ export function renderReservasModule() {
             erpStore.pushToast({
               title: 'Acompañante duplicado',
               detail: 'Hay dos filas con el mismo tipo y número de documento.',
+              type: 'warning',
+            });
+            return;
+          }
+          const room = state.rooms.find((item) => item.id === roomSel.value);
+          const guestCount = Number(adults.value) + Number(children.value);
+          if (!room) {
+            erpStore.pushToast({
+              title: 'Falta la habitación',
+              detail: 'Selecciona una habitación válida para la reserva.',
+              type: 'warning',
+            });
+            return;
+          }
+          if (guestCount > room.capacity) {
+            erpStore.pushToast({
+              title: 'Capacidad de habitación excedida',
+              detail: `La habitación ${room.number} admite hasta ${room.capacity} huésped(es); indicaste ${guestCount}.`,
               type: 'warning',
             });
             return;
