@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { withReadOnlyClient, withTransaction } from '../../shared/database/transaction.ts';
 import { ConflictError, DomainRuleError, NotFoundError } from '../../shared/errors/app-error.ts';
 import { buildPaginatedResponse } from '../../shared/pagination/index.ts';
@@ -6,6 +7,157 @@ import type { AuthContext, PaginationParams } from '../../shared/types/context.t
 import { findPendingHighAlert } from '../m4/financial-controls.ts';
 import { PERMISSIONS } from '../seguridad/permissions.ts';
 import * as repo from './repository.ts';
+
+type ReservaWriteInput = {
+  id_huesped: string;
+  id_tarifa: string;
+  id_canal_reserva: string;
+  fecha_ingreso: string;
+  fecha_salida: string;
+  cantidad_huespedes: number;
+  habitaciones: Array<{ id_habitacion: string; cantidad_huespedes: number }>;
+  observaciones?: string | null;
+};
+
+async function enqueuePublishedStayEvent(
+  client: PoolClient,
+  ctx: AuthContext,
+  tipoEvento: 'ReservaConfirmada' | 'CheckIn' | 'CheckOut',
+  idEntidad: string,
+  payload: Record<string, unknown>
+) {
+  await client.query(
+    `INSERT INTO integracion.evento_outbox (
+       id_correlacion, modulo_origen, tipo_evento, entidad, id_entidad, payload,
+       estado, numero_intentos, fecha_publicacion
+     ) VALUES (
+       gen_random_uuid(), 'M1', $1, 'RESERVA', $2, $3::jsonb,
+       'PUBLICADO', 1, CURRENT_TIMESTAMP
+     )
+     ON CONFLICT (tipo_evento, id_entidad)
+       WHERE tipo_evento IN ('ReservaConfirmada', 'CheckIn', 'CheckOut')
+     DO NOTHING`,
+    [
+      tipoEvento,
+      idEntidad,
+      JSON.stringify({
+        version: 1,
+        moduloOrigen: 'M1',
+        sedeId: ctx.sedeId,
+        fechaHora: new Date().toISOString(),
+        ...payload,
+      }),
+    ]
+  );
+}
+
+async function validateReservationWrite(
+  client: PoolClient,
+  input: ReservaWriteInput,
+  excludeReservationId?: string
+) {
+  const uniqueRoomIds = [...new Set(input.habitaciones.map((h) => h.id_habitacion))];
+  if (uniqueRoomIds.length !== input.habitaciones.length) {
+    throw new DomainRuleError('Una habitación no puede repetirse dentro de la misma reserva.');
+  }
+  const assignedGuests = input.habitaciones.reduce((total, room) => total + room.cantidad_huespedes, 0);
+  if (assignedGuests !== input.cantidad_huespedes) {
+    throw new DomainRuleError('La suma de huéspedes asignados a las habitaciones debe coincidir con el total de la reserva.');
+  }
+
+  const guest = await client.query(
+    `SELECT id_huesped FROM g1_reservas.huesped WHERE id_huesped = $1::bigint`,
+    [input.id_huesped]
+  );
+  if (!guest.rows[0]) throw new DomainRuleError('El huésped titular no existe en la sede activa.');
+
+  const tarifaRes = await client.query<{
+    id_tarifa: string;
+    id_tipo_habitacion: string;
+    id_canal_reserva: string;
+    precio_base: string;
+    factor_ajuste: string;
+  }>(
+    `SELECT t.id_tarifa::text AS id_tarifa,
+            t.id_tipo_habitacion::text AS id_tipo_habitacion,
+            t.id_canal_reserva::text AS id_canal_reserva,
+            t.precio_base::text AS precio_base,
+            tmp.factor_ajuste::text AS factor_ajuste
+     FROM g1_reservas.tarifa t
+     JOIN g1_reservas.temporada tmp ON tmp.id_temporada = t.id_temporada
+     JOIN g1_reservas.canal_reserva cr ON cr.id_canal_reserva = t.id_canal_reserva
+     WHERE t.id_tarifa = $1::bigint
+       AND t.estado = 'ACTIVA'
+       AND tmp.estado = 'ACTIVA'
+       AND cr.estado = 'ACTIVO'
+       AND $2::date >= t.fecha_inicio
+       AND ($3::date - 1) <= t.fecha_fin`,
+    [input.id_tarifa, input.fecha_ingreso, input.fecha_salida]
+  );
+  const tarifa = tarifaRes.rows[0];
+  if (!tarifa) throw new DomainRuleError('La tarifa no está activa o no cubre toda la estadía.');
+  if (tarifa.id_canal_reserva !== input.id_canal_reserva) {
+    throw new DomainRuleError('El canal seleccionado no corresponde a la tarifa indicada.');
+  }
+
+  const rooms = await client.query<{
+    id_habitacion: string;
+    numero: string;
+    id_tipo_habitacion: string;
+    capacidad: number;
+    estado_registro: string;
+    estado_fisico: string | null;
+  }>(
+    `SELECT h.id_habitacion::text AS id_habitacion, h.numero,
+            h.id_tipo_habitacion::text AS id_tipo_habitacion,
+            th.capacidad, h.estado_registro, vea.id_estado AS estado_fisico
+     FROM g1_reservas.habitacion h
+     JOIN g1_reservas.tipo_habitacion th ON th.id_tipo_habitacion = h.id_tipo_habitacion
+     LEFT JOIN g2_housekeeping.v_estado_actual vea ON vea.id_habitacion = h.id_habitacion
+     WHERE h.id_habitacion = ANY($1::bigint[])
+     FOR UPDATE OF h`,
+    [uniqueRoomIds]
+  );
+  if (rooms.rows.length !== uniqueRoomIds.length) {
+    throw new DomainRuleError('Una o más habitaciones no existen en la sede activa.');
+  }
+  const requestedById = new Map(input.habitaciones.map((room) => [room.id_habitacion, room]));
+  for (const room of rooms.rows) {
+    if (room.estado_registro !== 'ACTIVA') {
+      throw new DomainRuleError(`La habitación ${room.numero} está inactiva.`);
+    }
+    if (room.id_tipo_habitacion !== tarifa.id_tipo_habitacion) {
+      throw new DomainRuleError(`La tarifa seleccionada no corresponde al tipo de la habitación ${room.numero}.`);
+    }
+    if (room.estado_fisico === 'FSV') {
+      throw new DomainRuleError(`La habitación ${room.numero} está fuera de servicio.`);
+    }
+    if ((requestedById.get(room.id_habitacion)?.cantidad_huespedes ?? 0) > room.capacidad) {
+      throw new DomainRuleError(`La cantidad de huéspedes supera la capacidad de la habitación ${room.numero}.`);
+    }
+  }
+
+  const overlapRes = await client.query<{ numero: string }>(
+    `SELECT hab.numero
+     FROM g1_reservas.detalle_reserva dr
+     JOIN g1_reservas.reserva r ON r.id_reserva = dr.id_reserva
+     JOIN g1_reservas.habitacion hab ON hab.id_habitacion = dr.id_habitacion
+     WHERE dr.id_habitacion = ANY($1::bigint[])
+       AND r.estado NOT IN ('CANCELADA', 'NO_SHOW', 'FINALIZADA', 'CHECK_OUT')
+       AND r.fecha_ingreso < $3::date
+       AND r.fecha_salida > $2::date
+       AND ($4::bigint IS NULL OR r.id_reserva <> $4::bigint)
+     LIMIT 1`,
+    [uniqueRoomIds, input.fecha_ingreso, input.fecha_salida, excludeReservationId ?? null]
+  );
+  if (overlapRes.rows[0]) {
+    throw new ConflictError(`La habitación ${overlapRes.rows[0].numero} ya tiene una reserva activa en ese rango de fechas.`);
+  }
+
+  return {
+    precioNoche: (Number(tarifa.precio_base) * Number(tarifa.factor_ajuste)).toFixed(2),
+  };
+}
 
 export async function getHabitacionesService(ctx: AuthContext, params: PaginationParams) {
   const { rows, total } = await withReadOnlyClient((client) => repo.listHabitaciones(client, params), ctx);
@@ -59,75 +211,12 @@ export async function getReservasService(ctx: AuthContext, params: PaginationPar
 
 export async function createReservaService(
   ctx: AuthContext,
-  input: {
-    id_huesped: string;
-    id_tarifa: string;
-    id_canal_reserva: string;
-    fecha_ingreso: string;
-    fecha_salida: string;
-    cantidad_huespedes: number;
-    habitaciones: Array<{ id_habitacion: string; cantidad_huespedes: number }>;
-    observaciones?: string | null;
-  }
+  input: ReservaWriteInput
 ) {
   return withTransaction(
     ctx,
     async (client) => {
-      const tarifaRes = await client.query<{
-        id_tarifa: string;
-        id_tipo_habitacion: string;
-        precio_base: string;
-        factor_ajuste: string;
-      }>(
-        `SELECT
-           t.id_tarifa::text AS id_tarifa,
-           t.id_tipo_habitacion::text AS id_tipo_habitacion,
-           t.precio_base::text AS precio_base,
-           tmp.factor_ajuste::text AS factor_ajuste
-         FROM g1_reservas.tarifa t
-         JOIN g1_reservas.temporada tmp ON tmp.id_temporada = t.id_temporada
-         WHERE t.id_tarifa = $1::bigint
-           AND t.estado = 'ACTIVA'`,
-        [input.id_tarifa]
-      );
-      const tarifa = tarifaRes.rows[0];
-      if (!tarifa) {
-        throw new DomainRuleError('La tarifa seleccionada no existe o no está activa.');
-      }
-
-      const precioCalculado = Number(
-        (Number(tarifa.precio_base) * Number(tarifa.factor_ajuste)).toFixed(2)
-      ).toFixed(2);
-
-      const roomIds = input.habitaciones.map((h) => h.id_habitacion);
-      await client.query(
-        `SELECT id_habitacion
-         FROM g1_reservas.habitacion
-         WHERE id_habitacion = ANY($1::bigint[])
-         FOR UPDATE`,
-        [roomIds]
-      );
-
-      const overlapRes = await client.query<{ id_habitacion: string; numero: string; id_reserva: string }>(
-        `SELECT
-           dr.id_habitacion::text AS id_habitacion,
-           hab.numero,
-           r.id_reserva::text AS id_reserva
-         FROM g1_reservas.detalle_reserva dr
-         JOIN g1_reservas.reserva r ON r.id_reserva = dr.id_reserva
-         JOIN g1_reservas.habitacion hab ON hab.id_habitacion = dr.id_habitacion
-         WHERE dr.id_habitacion = ANY($1::bigint[])
-           AND r.estado NOT IN ('CANCELADA', 'NO_SHOW', 'FINALIZADA')
-           AND r.fecha_ingreso < $3::date
-           AND r.fecha_salida > $2::date
-         LIMIT 1`,
-        [roomIds, input.fecha_ingreso, input.fecha_salida]
-      );
-      if (overlapRes.rows[0]) {
-        throw new ConflictError(
-          `La habitación ${overlapRes.rows[0].numero} ya tiene una reserva activa en ese rango de fechas.`
-        );
-      }
+      const { precioNoche } = await validateReservationWrite(client, input);
 
       const reservaInsert = await client.query<{ id_reserva: string; estado: string }>(
         `INSERT INTO g1_reservas.reserva (
@@ -152,7 +241,7 @@ export async function createReservaService(
           `INSERT INTO g1_reservas.detalle_reserva (
              id_reserva, id_habitacion, precio_noche, cantidad_huespedes
            ) VALUES ($1::bigint, $2::bigint, $3::numeric(12,2), $4)`,
-          [idReserva, hab.id_habitacion, precioCalculado, hab.cantidad_huespedes]
+          [idReserva, hab.id_habitacion, precioNoche, hab.cantidad_huespedes]
         );
       }
 
@@ -166,17 +255,127 @@ export async function createReservaService(
             estado: 'CONFIRMADA',
             fecha_ingreso: input.fecha_ingreso,
             fecha_salida: input.fecha_salida,
-            precio_noche: precioCalculado,
+            precio_noche: precioNoche,
+            habitaciones: input.habitaciones,
           }),
           ctx.codigoUsuario,
         ]
       );
 
+      await enqueuePublishedStayEvent(client, ctx, 'ReservaConfirmada', idReserva, {
+        idReserva,
+        idHuesped: input.id_huesped,
+        fechaIngreso: input.fecha_ingreso,
+        fechaSalida: input.fecha_salida,
+        habitaciones: input.habitaciones.map((room) => room.id_habitacion),
+      });
+
       return {
         id_reserva: idReserva,
         estado: reservaInsert.rows[0].estado,
-        precio_noche: precioCalculado,
+        precio_noche: precioNoche,
       };
+    },
+    { serializable: true }
+  );
+}
+
+export async function updateReservaService(
+  ctx: AuthContext,
+  idReserva: string,
+  input: ReservaWriteInput & { motivo: string }
+) {
+  return withTransaction(
+    ctx,
+    async (client) => {
+      const current = await client.query<{
+        id_huesped: string;
+        id_tarifa: string;
+        id_canal_reserva: string;
+        fecha_ingreso: string;
+        fecha_salida: string;
+        cantidad_huespedes: number;
+        estado: string;
+        observaciones: string | null;
+      }>(
+        `SELECT r.id_huesped::text, r.id_tarifa::text, r.id_canal_reserva::text,
+                r.fecha_ingreso::text, r.fecha_salida::text, r.cantidad_huespedes,
+                r.estado, r.observaciones
+         FROM g1_reservas.reserva r
+         WHERE r.id_reserva = $1::bigint
+         FOR UPDATE OF r`,
+        [idReserva]
+      );
+      const previous = current.rows[0];
+      if (!previous) throw new NotFoundError('Reserva no encontrada.');
+      if (!['PENDIENTE', 'CONFIRMADA'].includes(previous.estado)) {
+        throw new DomainRuleError(`La reserva en estado ${previous.estado} ya no puede modificarse.`);
+      }
+      const previousDetails = await client.query(
+        `SELECT id_detalle_reserva::text, id_habitacion::text,
+                precio_noche::text, cantidad_huespedes
+         FROM g1_reservas.detalle_reserva
+         WHERE id_reserva = $1::bigint
+         ORDER BY id_detalle_reserva`,
+        [idReserva]
+      );
+
+      const { precioNoche } = await validateReservationWrite(client, input, idReserva);
+      await client.query(
+        `UPDATE g1_reservas.reserva
+         SET id_huesped = $2::bigint,
+             id_tarifa = $3::bigint,
+             id_canal_reserva = $4::bigint,
+             fecha_ingreso = $5::date,
+             fecha_salida = $6::date,
+             cantidad_huespedes = $7,
+             observaciones = $8
+         WHERE id_reserva = $1::bigint`,
+        [
+          idReserva,
+          input.id_huesped,
+          input.id_tarifa,
+          input.id_canal_reserva,
+          input.fecha_ingreso,
+          input.fecha_salida,
+          input.cantidad_huespedes,
+          input.observaciones ?? null,
+        ]
+      );
+      await client.query(`DELETE FROM g1_reservas.detalle_reserva WHERE id_reserva = $1::bigint`, [idReserva]);
+      for (const room of input.habitaciones) {
+        await client.query(
+          `INSERT INTO g1_reservas.detalle_reserva (
+             id_reserva, id_habitacion, precio_noche, cantidad_huespedes
+           ) VALUES ($1::bigint, $2::bigint, $3::numeric(12,2), $4)`,
+          [idReserva, room.id_habitacion, precioNoche, room.cantidad_huespedes]
+        );
+      }
+
+      const nextValues = {
+        id_huesped: input.id_huesped,
+        id_tarifa: input.id_tarifa,
+        id_canal_reserva: input.id_canal_reserva,
+        fecha_ingreso: input.fecha_ingreso,
+        fecha_salida: input.fecha_salida,
+        cantidad_huespedes: input.cantidad_huespedes,
+        observaciones: input.observaciones ?? null,
+        precio_noche: precioNoche,
+        habitaciones: input.habitaciones,
+      };
+      await client.query(
+        `INSERT INTO g1_reservas.historial_reserva (
+           id_reserva, accion, valores_anteriores, valores_nuevos, usuario, modulo_origen
+         ) VALUES ($1::bigint, 'MODIFICACION_RESERVA', $2::jsonb, $3::jsonb, $4, 'G1')`,
+        [
+          idReserva,
+          JSON.stringify({ ...previous, habitaciones: previousDetails.rows }),
+          JSON.stringify({ ...nextValues, motivo: input.motivo }),
+          ctx.codigoUsuario,
+        ]
+      );
+
+      return { id_reserva: idReserva, estado: previous.estado, ...nextValues };
     },
     { serializable: true }
   );
@@ -241,7 +440,9 @@ export async function performCheckInService(
         id_detalle_reserva: string;
         id_reserva: string;
         id_habitacion: string;
+        id_tipo_habitacion: string;
         precio_noche: string;
+        cantidad_huespedes: number;
         id_huesped: string;
         fecha_ingreso: string;
         fecha_salida: string;
@@ -251,13 +452,16 @@ export async function performCheckInService(
            dr.id_detalle_reserva::text AS id_detalle_reserva,
            dr.id_reserva::text AS id_reserva,
            dr.id_habitacion::text AS id_habitacion,
+           hab.id_tipo_habitacion::text AS id_tipo_habitacion,
            dr.precio_noche::text AS precio_noche,
+           dr.cantidad_huespedes,
            r.id_huesped::text AS id_huesped,
            r.fecha_ingreso::text AS fecha_ingreso,
            r.fecha_salida::text AS fecha_salida,
            r.estado AS reserva_estado
          FROM g1_reservas.detalle_reserva dr
          JOIN g1_reservas.reserva r ON r.id_reserva = dr.id_reserva
+         JOIN g1_reservas.habitacion hab ON hab.id_habitacion = dr.id_habitacion
          WHERE dr.id_detalle_reserva = $1::bigint AND dr.id_reserva = $2::bigint
          FOR UPDATE OF dr, r`,
         [input.id_detalle_reserva, idReserva]
@@ -266,20 +470,61 @@ export async function performCheckInService(
       if (!detalle) {
         throw new NotFoundError('No se encontró el detalle de reserva indicado.');
       }
+      if (!['CONFIRMADA', 'CHECK_IN'].includes(detalle.reserva_estado)) {
+        throw new DomainRuleError(`La reserva en estado ${detalle.reserva_estado} no puede realizar check-in.`);
+      }
+      const existingStay = await client.query(
+        `SELECT 1 FROM g1_reservas.estadia WHERE id_detalle_reserva = $1::bigint LIMIT 1`,
+        [detalle.id_detalle_reserva]
+      );
+      if (existingStay.rows[0]) throw new ConflictError('La habitación seleccionada ya tiene una estadía registrada.');
 
       const targetHabitacion = input.id_habitacion ?? detalle.id_habitacion;
-      const hkStateRes = await client.query<{ id_estado: string | null }>(
-        `SELECT vea.id_estado
+      const hkStateRes = await client.query<{
+        id_estado: string | null;
+        id_tipo_habitacion: string;
+        capacidad: number;
+        estado_registro: string;
+      }>(
+        `SELECT vea.id_estado, h.id_tipo_habitacion::text AS id_tipo_habitacion,
+                th.capacidad, h.estado_registro
          FROM g1_reservas.habitacion h
+         JOIN g1_reservas.tipo_habitacion th ON th.id_tipo_habitacion = h.id_tipo_habitacion
          LEFT JOIN g2_housekeeping.v_estado_actual vea ON vea.id_habitacion = h.id_habitacion
          WHERE h.id_habitacion = $1::bigint`,
         [targetHabitacion]
       );
-      const hkState = hkStateRes.rows[0]?.id_estado ?? 'DIS';
+      const targetRoom = hkStateRes.rows[0];
+      if (!targetRoom || targetRoom.estado_registro !== 'ACTIVA') {
+        throw new DomainRuleError('La habitación seleccionada no existe o está inactiva.');
+      }
+      if (targetRoom.id_tipo_habitacion !== detalle.id_tipo_habitacion) {
+        throw new DomainRuleError('La habitación alternativa debe pertenecer al mismo tipo reservado.');
+      }
+      if (detalle.cantidad_huespedes > targetRoom.capacidad) {
+        throw new DomainRuleError('La habitación alternativa no tiene capacidad suficiente.');
+      }
+      const hkState = targetRoom.id_estado ?? 'DIS';
       if (hkState !== 'DIS') {
         throw new DomainRuleError(
           `Check-in bloqueado: la habitación está en estado Housekeeping "${hkState}" (debe estar Disponible/Inspeccionada).`
         );
+      }
+
+      const targetOverlap = await client.query(
+        `SELECT 1
+         FROM g1_reservas.detalle_reserva dr
+         JOIN g1_reservas.reserva r ON r.id_reserva = dr.id_reserva
+         WHERE dr.id_habitacion = $1::bigint
+           AND r.id_reserva <> $2::bigint
+           AND r.estado NOT IN ('CANCELADA', 'NO_SHOW', 'FINALIZADA', 'CHECK_OUT')
+           AND r.fecha_ingreso < $4::date
+           AND r.fecha_salida > $3::date
+         LIMIT 1`,
+        [targetHabitacion, idReserva, detalle.fecha_ingreso, detalle.fecha_salida]
+      );
+      if (targetOverlap.rows[0]) {
+        throw new ConflictError('La habitación alternativa tiene otra reserva activa en ese rango de fechas.');
       }
 
       if (targetHabitacion !== detalle.id_habitacion) {
@@ -341,6 +586,15 @@ export async function performCheckInService(
         [idReserva, JSON.stringify({ id_estadia: idEstadia, id_habitacion: targetHabitacion }), ctx.codigoUsuario]
       );
 
+      await enqueuePublishedStayEvent(client, ctx, 'CheckIn', idReserva, {
+        idReserva,
+        idEstadia,
+        idHabitacion: targetHabitacion,
+        idHuesped: detalle.id_huesped,
+        fechaIngreso: detalle.fecha_ingreso,
+        fechaSalida: detalle.fecha_salida,
+      });
+
       return { id_estadia: idEstadia, id_reserva: idReserva, id_habitacion: targetHabitacion, estado: 'EN_CURSO' };
     },
     { serializable: true }
@@ -360,12 +614,14 @@ export async function performCheckOutService(
   return withTransaction(ctx, async (client) => {
     const estRes = await client.query<{
       id_estadia: string;
+      id_detalle_reserva: string;
       id_reserva: string;
       id_habitacion: string;
       estado: string;
     }>(
       `SELECT
          id_estadia::text AS id_estadia,
+         id_detalle_reserva::text AS id_detalle_reserva,
          id_reserva::text AS id_reserva,
          id_habitacion::text AS id_habitacion,
          estado
@@ -380,7 +636,22 @@ export async function performCheckOutService(
       throw new DomainRuleError(`La estadía ya se encuentra en estado ${estadia.estado}.`);
     }
 
-    const cuentaRes = await client.query<{
+    const pendingRooms = await client.query(
+      `SELECT 1
+       FROM g1_reservas.detalle_reserva dr
+       WHERE dr.id_reserva = $1::bigint
+         AND dr.id_detalle_reserva <> $2::bigint
+         AND NOT EXISTS (
+           SELECT 1 FROM g1_reservas.estadia e
+           WHERE e.id_detalle_reserva = dr.id_detalle_reserva
+             AND e.estado = 'FINALIZADA'
+         )
+       LIMIT 1`,
+      [estadia.id_reserva, estadia.id_detalle_reserva]
+    );
+    const finalCheckout = !pendingRooms.rows[0];
+
+    const cuentaRes = finalCheckout ? await client.query<{
       id_cuenta: string;
       saldo_pendiente: string;
       estado: string;
@@ -393,7 +664,7 @@ export async function performCheckOutService(
        WHERE c.id_reserva = $1::bigint
        FOR UPDATE`,
       [estadia.id_reserva]
-    );
+    ) : { rows: [] as Array<{ id_cuenta: string; saldo_pendiente: string; estado: string; huesped_nombre: string }> };
     const cuenta = cuentaRes.rows[0];
     const saldo = Number(cuenta?.saldo_pendiente ?? 0);
     if (cuenta) {
@@ -482,8 +753,8 @@ export async function performCheckOutService(
     );
 
     await client.query(
-      `UPDATE g1_reservas.reserva SET estado = 'CHECK_OUT' WHERE id_reserva = $1::bigint`,
-      [estadia.id_reserva]
+      `UPDATE g1_reservas.reserva SET estado = $2 WHERE id_reserva = $1::bigint`,
+      [estadia.id_reserva, finalCheckout ? 'CHECK_OUT' : 'CHECK_IN']
     );
 
     await client.query(
@@ -523,12 +794,24 @@ export async function performCheckOutService(
       ]
     );
 
+    if (finalCheckout) {
+      await enqueuePublishedStayEvent(client, ctx, 'CheckOut', estadia.id_reserva, {
+        idReserva: estadia.id_reserva,
+        idEstadia,
+        idHabitacion: estadia.id_habitacion,
+        cuentaCerrada: cuenta?.id_cuenta ?? null,
+        cuentaPorCobrar: idCxc,
+        ordenLimpiezaGenerada: true,
+      });
+    }
+
     return {
       id_estadia: idEstadia,
       estado: 'FINALIZADA',
       cuenta_cerrada: cuenta?.id_cuenta ?? null,
       cuenta_por_cobrar: idCxc,
       orden_limpieza_generada: true,
+      reserva_finalizada: finalCheckout,
     };
   });
 }

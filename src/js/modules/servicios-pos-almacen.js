@@ -882,30 +882,52 @@ export function renderServiciosPOSModule() {
         delivery.value = editingOrder?.deliveryExpected || addDays(TODAY, 3);
         const linesContainer = h('div', { className: 'stack-sm' });
         const controls = [];
+        const allowedInventory = () => {
+          const supplier = state.suppliers.find((entry) => entry.id === supSel.value);
+          const suppliedIds = new Set((supplier?.suppliedItems ?? []).map((entry) => entry.inventoryItemId));
+          return state.inventory.filter((item) =>
+            suppliedIds.has(item.id) && (item.active || item.id === editingOrder?.items?.find((line) => line.inventoryItemId === item.id)?.inventoryItemId)
+          );
+        };
         const addLine = (initial = {}) => {
           const itemSel = h('select', { className: 'select-control' });
-          mount(itemSel, state.inventory.filter((inv) => inv.active || inv.id === initial.inventoryItemId).map((inv) =>
+          mount(itemSel, allowedInventory().filter((inv) => inv.active || inv.id === initial.inventoryItemId).map((inv) =>
             h('option', { value: inv.id }, `${inv.name} (Stock: ${inv.stock} ${inv.unit})`)
           ));
           const fallback = state.inventory.find((item) => item.id === initial.inventoryItemId) || state.inventory[0];
           if (fallback) itemSel.value = fallback.id;
           const quantity = h('input', { type: 'number', min: 0.001, step: 0.001, required: true, value: initial.quantity || 1, className: 'input-control font-mono' });
+          const unitSel = h('select', { className: 'select-control' });
+          const syncUnits = () => {
+            const item = state.inventory.find((entry) => entry.id === itemSel.value);
+            const stockUnit = (state.catalogs?.units ?? []).find((entry) => entry.id === item?.unitId);
+            const compatible = (state.catalogs?.units ?? []).filter((entry) =>
+              entry.active && (!stockUnit || entry.magnitude === stockUnit.magnitude)
+            );
+            mount(unitSel, compatible.map((entry) => h('option', { value: entry.id }, `${entry.name} (${entry.symbol})`)));
+            unitSel.value = initial.purchaseUnitId && compatible.some((entry) => entry.id === initial.purchaseUnitId)
+              ? initial.purchaseUnitId
+              : item?.unitId || compatible[0]?.id || '';
+          };
+          syncUnits();
           const cost = h('input', { type: 'number', min: 0, step: 0.01, required: true, value: initial.unitCost ?? fallback?.unitCost ?? 0, className: 'input-control font-mono' });
           const remove = h('button', { type: 'button', className: 'btn btn-outline-muted btn-xs' }, 'Quitar');
           const row = h('div', { className: 'card card-pad stack-sm' },
             h('div', { className: 'grid-2' },
               h('div', null, h('label', { className: 'field-label' }, 'Artículo'), itemSel),
               h('div', null, h('label', { className: 'field-label' }, 'Cantidad'), quantity),
+              h('div', null, h('label', { className: 'field-label' }, 'Unidad de compra'), unitSel),
               h('div', null, h('label', { className: 'field-label' }, 'Precio referencial'), cost)
             ),
             h('div', { className: 'row-wrap justify-end' }, remove)
           );
-          const control = { itemSel, quantity, cost, row };
+          const control = { itemSel, unitSel, quantity, cost, row };
           controls.push(control);
           linesContainer.appendChild(row);
           itemSel.addEventListener('change', () => {
             const item = state.inventory.find((inv) => inv.id === itemSel.value);
             if (item) cost.value = String(item.unitCost || 0);
+            syncUnits();
           });
           remove.addEventListener('click', () => {
             if (controls.length === 1) return;
@@ -921,6 +943,17 @@ export function renderServiciosPOSModule() {
               unitCost: state.inventory.find((item) => item.id === prelinkedReq?.inventoryItemId)?.unitCost || state.inventory[0]?.unitCost || 0,
             }];
         initialLines.forEach(addLine);
+        supSel.addEventListener('change', () => {
+          const options = allowedInventory();
+          for (const control of controls) {
+            const previous = control.itemSel.value;
+            mount(control.itemSel, options.map((inv) =>
+              h('option', { value: inv.id }, `${inv.name} (Stock: ${inv.stock} ${inv.unit})`)
+            ));
+            control.itemSel.value = options.some((item) => item.id === previous) ? previous : options[0]?.id || '';
+            control.itemSel.dispatchEvent(new Event('change'));
+          }
+        });
         const add = h('button', { type: 'button', className: 'btn btn-outline btn-sm' }, 'Agregar artículo');
         const cancel = h('button', { type: 'button', className: 'btn btn-outline-muted' }, 'Cancelar');
         const submit = h('button', { type: 'submit', className: 'btn btn-primary' }, editingOrder ? 'Guardar orden' : 'Emitir orden');
@@ -942,6 +975,7 @@ export function renderServiciosPOSModule() {
               inventoryItemId: item.id,
               itemName: item.name,
               quantity: Number(control.quantity.value),
+              purchaseUnitId: control.unitSel.value,
               unitCost: Number(control.cost.value),
             };
           }).filter(Boolean);
@@ -1051,6 +1085,16 @@ export function renderServiciosPOSModule() {
       title: `Recepcionar ${order.code}`,
       subtitle: 'Puedes aceptar una parte y registrar otra recepción posteriormente.',
       renderBody: (close) => {
+        const warehouses = (erpStore.state?.catalogs?.warehouses ?? []).filter((warehouse) => warehouse.active);
+        const warehouse = h(
+          'select',
+          { className: 'select-control', required: true },
+          ...warehouses.map((entry) => h(
+            'option',
+            { value: entry.id },
+            `${entry.name}${entry.main ? ' · Principal' : ''}`
+          ))
+        );
         const documentNumber = h('input', { className: 'input-control font-mono', maxlength: 30, placeholder: 'Guía o factura (opcional)' });
         const controls = pendingItems.map((item) => {
           const accepted = h('input', { type: 'number', min: 0, max: item.pendingQuantity, step: '0.001', value: item.pendingQuantity, className: 'input-control font-mono' });
@@ -1059,7 +1103,7 @@ export function renderServiciosPOSModule() {
           const reason = h('input', { className: 'input-control', maxlength: 500, placeholder: 'Motivo del rechazo, si aplica' });
           const expiry = h('input', { type: 'date', className: 'input-control font-mono' });
           const row = h('div', { className: 'card card-pad stack-sm' },
-            h('div', { className: 'row-between' }, h('strong', null, item.itemName), h('span', { className: 'text-11 text-slate-500' }, `Pendiente: ${item.pendingQuantity}`)),
+            h('div', { className: 'row-between' }, h('strong', null, item.itemName), h('span', { className: 'text-11 text-slate-500' }, `Pendiente: ${item.pendingQuantity} ${item.purchaseUnit || item.unit || ''}`)),
             h('div', { className: 'grid-2' },
               h('div', null, h('label', { className: 'field-label' }, 'Aceptada'), accepted),
               h('div', null, h('label', { className: 'field-label' }, 'Rechazada'), rejected),
@@ -1072,6 +1116,7 @@ export function renderServiciosPOSModule() {
         const back = h('button', { type: 'button', className: 'btn btn-outline-muted' }, 'Cancelar');
         const submit = h('button', { type: 'submit', className: 'btn btn-teal' }, 'Registrar recepción');
         const form = h('form', { className: 'stack-md' },
+          h('div', null, h('label', { className: 'field-label' }, 'Almacén de recepción'), warehouse),
           h('div', null, h('label', { className: 'field-label' }, 'Documento'), documentNumber),
           ...controls.map((control) => control.row),
           h('div', { className: 'row-wrap justify-end' }, back, submit)
@@ -1079,6 +1124,7 @@ export function renderServiciosPOSModule() {
         back.addEventListener('click', close);
         form.addEventListener('submit', async (event) => {
           event.preventDefault();
+          if (!warehouse.value) return;
           const items = controls.map((control) => ({
             id: control.item.id,
             accepted: Number(control.accepted.value || 0),
@@ -1092,7 +1138,11 @@ export function renderServiciosPOSModule() {
             invalid.rejectionReason = '';
             return;
           }
-          const result = await erpStore.receivePurchaseOrder(order.id, { documentNumber: documentNumber.value.trim(), items });
+          const result = await erpStore.receivePurchaseOrder(order.id, {
+            warehouseId: warehouse.value,
+            documentNumber: documentNumber.value.trim(),
+            items,
+          });
           if (result?.ok) close();
         });
         return form;
@@ -1172,6 +1222,13 @@ export function renderServiciosPOSModule() {
         const name = h('input', { className: 'input-control', required: true, minlength: kind === 'table' ? 1 : 2, placeholder: `Nombre del ${definition.label.toLowerCase()}` });
         const type = h('input', { className: 'input-control', minlength: 3, placeholder: 'Tipo: restaurante, bar, minibar…' });
         const symbol = h('input', { className: 'input-control', maxlength: 80, placeholder: 'Símbolo: kg, L, und…' });
+        const magnitude = h('select', { className: 'select-control' },
+          ...['UNIDAD', 'MASA', 'VOLUMEN', 'LONGITUD', 'OTRA'].map((value) => h('option', { value }, value))
+        );
+        const baseFactor = h('input', {
+          type: 'number', min: 0.000001, step: '0.000001', value: 1,
+          className: 'input-control font-mono',
+        });
         const pos = h('select', { className: 'select-control' },
           ...(state.catalogs?.posPoints ?? []).filter((point) => point.active).map((point) => h('option', { value: point.id }, point.name))
         );
@@ -1185,7 +1242,11 @@ export function renderServiciosPOSModule() {
           const entry = selected();
           name.value = entry?.name || entry?.rawName || '';
           if (kind === 'point') type.value = entry?.type || '';
-          if (kind === 'unit') symbol.value = entry?.symbol || '';
+          if (kind === 'unit') {
+            symbol.value = entry?.symbol || '';
+            magnitude.value = entry?.magnitude || 'UNIDAD';
+            baseFactor.value = String(entry?.baseFactor || 1);
+          }
           if (kind === 'table') {
             pos.value = entry?.posId || pos.options[0]?.value || '';
             pos.disabled = Boolean(entry);
@@ -1203,7 +1264,15 @@ export function renderServiciosPOSModule() {
           h('div', null, h('label', { className: 'field-label' }, 'Nombre'), name),
         ];
         if (kind === 'point') fields.push(h('div', null, h('label', { className: 'field-label' }, 'Tipo'), type));
-        if (kind === 'unit') fields.push(h('div', null, h('label', { className: 'field-label' }, 'Símbolo'), symbol));
+        if (kind === 'unit') {
+          fields.push(h('div', null, h('label', { className: 'field-label' }, 'Símbolo'), symbol));
+          fields.push(h('div', null, h('label', { className: 'field-label' }, 'Magnitud'), magnitude));
+          fields.push(h('div', null,
+            h('label', { className: 'field-label' }, 'Factor respecto a la unidad base'),
+            baseFactor,
+            h('p', { className: 'text-11 text-slate-500 mt-1' }, 'Ejemplo: si la base es gramo, kilogramo = 1000.')
+          ));
+        }
         if (kind === 'table') fields.push(h('div', null, h('label', { className: 'field-label' }, 'Punto de venta'), pos));
         fields.push(reason);
         const form = h('form', { className: 'stack-md' }, ...fields,
@@ -1218,7 +1287,10 @@ export function renderServiciosPOSModule() {
             : kind === 'category'
               ? await erpStore.upsertM3Category({ id: entry?.id, name: name.value, use: categoryUse })
               : kind === 'unit'
-                ? await erpStore.upsertMeasurementUnit({ id: entry?.id, name: name.value, symbol: symbol.value })
+                ? await erpStore.upsertMeasurementUnit({
+                    id: entry?.id, name: name.value, symbol: symbol.value,
+                    magnitude: magnitude.value, baseFactor: Number(baseFactor.value),
+                  })
                 : kind === 'warehouse'
                   ? await erpStore.upsertWarehouse({ id: entry?.id, name: name.value })
                   : await erpStore.upsertTable({ id: entry?.id, name: name.value, posId: pos.value });

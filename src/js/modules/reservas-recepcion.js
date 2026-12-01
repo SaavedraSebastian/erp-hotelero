@@ -151,25 +151,88 @@ export function renderReservasModule() {
     });
   }
 
-  function openReservationModal() {
+  async function openRoomTypesModal() {
+    const response = await erpStore.listRoomTypes();
+    if (!response?.ok) return;
+    const types = Array.isArray(response.data) ? response.data : [];
+    let selected = null;
+    openModal({
+      title: 'Tipos de habitación',
+      subtitle: 'Administra capacidad, características y baja lógica sin perder el historial.',
+      size: 'lg',
+      renderBody: (close) => {
+        const form = cloneModal('modal-tipo-habitacion');
+        const existing = getRef(form, 'existing');
+        const name = getRef(form, 'name');
+        const capacity = getRef(form, 'capacity');
+        const description = getRef(form, 'description');
+        const features = getRef(form, 'features');
+        const status = getRef(form, 'status');
+        const reason = getRef(form, 'reason');
+        mount(existing,
+          h('option', { value: '' }, 'Nuevo tipo de habitación'),
+          ...types.map((type) => h('option', { value: String(type.id) }, `${type.nombre} · ${type.estado}`))
+        );
+
+        const loadSelected = () => {
+          selected = types.find((type) => String(type.id) === existing.value) || null;
+          name.value = selected?.nombre || '';
+          capacity.value = String(selected?.capacidad || 1);
+          description.value = selected?.descripcion || '';
+          features.value = (selected?.caracteristicas || []).join(', ');
+          status.value = selected?.estado || 'ACTIVO';
+          reason.value = '';
+          setVisible(form, 'edit-fields', Boolean(selected));
+          reason.required = Boolean(selected);
+          setText(form, 'usage-note', selected
+            ? `${Number(selected.habitaciones_activas) || 0} habitación(es) activa(s). Para desactivar el tipo, primero debes desactivar o reasignar esas habitaciones.`
+            : 'El nuevo tipo quedará disponible en el formulario de habitaciones y tarifas.');
+          setText(form, 'submit-btn', selected ? 'Guardar cambios' : 'Registrar tipo');
+        };
+        existing.addEventListener('change', loadSelected);
+        loadSelected();
+        getRef(form, 'cancel-btn')?.addEventListener('click', close);
+        form.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          const result = await erpStore.upsertRoomType({
+            id: selected?.id,
+            name: name.value,
+            description: description.value,
+            capacity: Number(capacity.value),
+            features: features.value.split(',').map((item) => item.trim()).filter(Boolean),
+            active: status.value === 'ACTIVO',
+            reason: reason.value,
+          });
+          if (result?.ok) close();
+        });
+        return form;
+      },
+    });
+  }
+
+  function openReservationModal(editingReservation = null) {
     const state = erpStore.state;
     if (!state) return;
-    const defaultRoom = state.rooms.find((r) => r.commercialStatus === 'Disponible') || state.rooms[0];
+    const currentRoom = editingReservation ? state.rooms.find((room) => room.id === editingReservation.roomId) : null;
+    const defaultRoom = currentRoom || state.rooms.find((r) => r.commercialStatus === 'Disponible') || state.rooms[0];
     const formState = {
-      guestId: '',
+      guestId: editingReservation?.guestId || '',
       roomId: defaultRoom?.id || '',
-      checkInDate: TODAY,
-      checkOutDate: new Date(Date.parse(TODAY) + 86_400_000).toISOString().slice(0, 10),
-      adults: 2,
-      children: 0,
-      channel: '',
-      nightlyRate: defaultRoom?.baseRate || '',
-      specialRequests: '',
+      checkInDate: editingReservation?.checkInDate || TODAY,
+      checkOutDate: editingReservation?.checkOutDate || new Date(Date.parse(TODAY) + 86_400_000).toISOString().slice(0, 10),
+      adults: editingReservation?.adults || 2,
+      children: editingReservation?.children || 0,
+      channel: editingReservation?.channel || '',
+      nightlyRate: editingReservation?.nightlyRate || defaultRoom?.baseRate || '',
+      specialRequests: editingReservation?.specialRequests || '',
+      reason: '',
     };
 
     openModal({
-      title: 'Nueva Reserva de Alojamiento',
-      subtitle: 'Registra la reserva de una habitación para el rango de fechas indicado.',
+      title: editingReservation ? `Editar Reserva ${editingReservation.code}` : 'Nueva Reserva de Alojamiento',
+      subtitle: editingReservation
+        ? 'Los cambios se validan nuevamente y quedan registrados en el historial de la reserva.'
+        : 'Registra la reserva de una habitación para el rango de fechas indicado.',
       size: 'lg',
       renderBody: (close) => {
         const form = cloneModal('modal-reserva');
@@ -182,8 +245,13 @@ export function renderReservasModule() {
         const adults = getRef(form, 'adults');
         const children = getRef(form, 'children');
         const reqs = getRef(form, 'specialRequests');
+        const reason = getRef(form, 'reason');
 
-        const guestPicker = GuestPicker({ source: 'huespedes', onSelect: (g) => erpStore.ensureGuest(g) });
+        const initialGuest = editingReservation
+          ? state.guests.find((guest) => guest.id === editingReservation.guestId)
+            || { id: editingReservation.guestId, fullName: editingReservation.guestName || 'Huésped de la reserva' }
+          : null;
+        const guestPicker = GuestPicker({ source: 'huespedes', initialGuest, onSelect: (g) => erpStore.ensureGuest(g) });
         mount(guestSel, guestPicker);
         mount(roomSel, state.rooms.map((rm) => h('option', { value: rm.id, selected: formState.roomId === rm.id }, `Hab. ${rm.number} · ${rm.type} (${rm.commercialStatus} / ${rm.housekeepingStatus})`)));
 
@@ -194,21 +262,35 @@ export function renderReservasModule() {
         mount(channel, channels.map((c) => h('option', { value: c }, c)));
         channel.value = channels.includes(formState.channel) ? formState.channel : channels[0] || '';
         rate.value = String(formState.nightlyRate);
+        rate.readOnly = true;
         adults.value = String(formState.adults);
         children.value = String(formState.children);
+        reqs.value = formState.specialRequests;
+        if (editingReservation) {
+          setVisible(form, 'reason-wrap', true);
+          reason.required = true;
+          setText(form, 'submit-btn', 'Guardar cambios');
+        }
 
-        roomSel.addEventListener('change', (e) => {
-          const rm = state.rooms.find((r) => r.id === e.target.value);
-          if (rm) rate.value = String(rm.baseRate);
-        });
+        const refreshRate = () => {
+          const rm = state.rooms.find((r) => r.id === roomSel.value);
+          const plan = state.ratePlans.find((p) =>
+            p.active && p.roomTypeId === rm?.typeId && p.channel === channel.value
+            && p.startDate <= inDate.value && p.endDate >= inDate.value
+          );
+          rate.value = String(plan?.price ?? rm?.baseRate ?? '');
+        };
+        roomSel.addEventListener('change', refreshRate);
+        channel.addEventListener('change', refreshRate);
+        inDate.addEventListener('change', refreshRate);
         getRef(form, 'cancel-btn')?.addEventListener('click', close);
-        form.addEventListener('submit', (e) => {
+        form.addEventListener('submit', async (e) => {
           e.preventDefault();
           if (!guestPicker.getValue()) {
             erpStore.pushToast({ title: 'Falta el huésped', detail: 'Busca y selecciona al huésped titular de la reserva.', type: 'warning' });
             return;
           }
-          erpStore.createReservation({
+          const payload = {
             guestId: guestPicker.getValue(),
             roomId: roomSel.value,
             checkInDate: inDate.value,
@@ -218,8 +300,12 @@ export function renderReservasModule() {
             channel: channel.value,
             nightlyRate: Number(rate.value),
             specialRequests: reqs.value,
-          });
-          close();
+            reason: reason?.value || '',
+          };
+          const result = editingReservation
+            ? await erpStore.updateReservation(editingReservation.id, payload)
+            : await erpStore.createReservation(payload);
+          if (result?.ok) close();
         });
         return form;
       },
@@ -246,6 +332,52 @@ export function renderReservasModule() {
             )
           )
         ),
+    });
+  }
+
+  async function requestReservationRateSuggestion(reservation) {
+    const result = await erpStore.generateReservationRateSuggestion(reservation.id);
+    if (!result?.ok) return;
+    const suggestion = result.data ?? {};
+    openModal({
+      title: `Sugerencia IA · ${reservation.code}`,
+      subtitle: 'La recomendación no modifica el precio hasta que una persona la acepte.',
+      renderBody: (close) => {
+        const reason = h('textarea', {
+          className: 'textarea-control',
+          rows: 3,
+          minlength: 5,
+          maxlength: 500,
+          placeholder: 'Registra el criterio utilizado para aceptar o rechazar la recomendación.',
+        });
+        const decide = async (decision) => {
+          const response = await erpStore.decideReservationRateSuggestion(
+            suggestion.id_sugerencia,
+            decision,
+            reason.value
+          );
+          if (response?.ok) close();
+        };
+        return h('div', { className: 'stack-md' },
+          h('div', { className: 'grid-2' },
+            h('div', { className: 'p-3 border rounded-md' },
+              h('div', { className: 'text-11 text-slate-500' }, 'Tarifa actual'),
+              h('strong', { className: 'font-mono text-navy' }, formatCurrency(Number(suggestion.tarifa_base)))
+            ),
+            h('div', { className: 'p-3 border rounded-md' },
+              h('div', { className: 'text-11 text-slate-500' }, 'Tarifa sugerida'),
+              h('strong', { className: 'font-mono text-teal' }, formatCurrency(Number(suggestion.tarifa_sugerida)))
+            )
+          ),
+          h('div', { className: 'p-3 bg-subtle rounded-md text-xs text-slate-700' }, suggestion.justificacion || 'Sin justificación disponible.'),
+          h('div', null, h('label', { className: 'field-label' }, 'Motivo de la decisión'), reason),
+          h('div', { className: 'row-wrap justify-end' },
+            h('button', { type: 'button', className: 'btn btn-outline-muted', onClick: close }, 'Decidir después'),
+            h('button', { type: 'button', className: 'btn btn-danger-outline', onClick: () => decide('RECHAZADA') }, 'Rechazar'),
+            h('button', { type: 'button', className: 'btn btn-teal', onClick: () => decide('ACEPTADA') }, 'Aceptar y aplicar')
+          )
+        );
+      },
     });
   }
 
@@ -467,6 +599,10 @@ export function renderReservasModule() {
 
       const typeSel = getRef(tabBody, 'type-select');
       if (typeSel) {
+        mount(typeSel,
+          h('option', { value: 'Todos' }, 'Todos los tipos'),
+          ...(state.catalogs?.roomTypes ?? []).map((type) => h('option', { value: type.name }, type.name))
+        );
         typeSel.value = m1Ui.roomTypeFilter;
         typeSel.addEventListener('change', (e) => {
           m1Ui.roomTypeFilter = e.target.value;
@@ -477,9 +613,11 @@ export function renderReservasModule() {
 
       if (canEditCurrentTab) {
         setVisible(tabBody, 'new-room-btn', true);
+        setVisible(tabBody, 'room-types-btn', true);
         setVisible(tabBody, 'actions-th', true);
         mountRef(tabBody, 'plus-icon', icon('plus', 'w-3.5'));
         getRef(tabBody, 'new-room-btn')?.addEventListener('click', () => openRoomModal(null));
+        getRef(tabBody, 'room-types-btn')?.addEventListener('click', openRoomTypesModal);
       }
 
       const renderRoomsRows = () => {
@@ -581,6 +719,10 @@ export function renderReservasModule() {
         });
       }
       if (filterType) {
+        mount(filterType,
+          h('option', { value: 'Todos' }, 'Todos los tipos'),
+          ...(state.catalogs?.roomTypes ?? []).map((type) => h('option', { value: type.name }, type.name))
+        );
         filterType.value = m1Ui.dispType;
         filterType.addEventListener('change', (e) => {
           m1Ui.dispType = e.target.value;
@@ -686,6 +828,8 @@ export function renderReservasModule() {
               histBtn.addEventListener('click', () => openHistoryModal(r));
             }
             if (canEditCurrentTab && (r.status === 'Confirmada' || r.status === 'Pendiente')) {
+              setVisible(tr, 'edit-btn', true);
+              getRef(tr, 'edit-btn')?.addEventListener('click', () => openReservationModal(r));
               setVisible(tr, 'cancel-btn', true);
               getRef(tr, 'cancel-btn')?.addEventListener('click', () => erpStore.updateReservationStatus(r.id, 'Cancelada', 'Cancelada desde Recepción'));
             }
@@ -1197,6 +1341,20 @@ export function renderReservasModule() {
             row,
             'right',
             StatusText({ label: hasRisk ? `Riesgo ${risk}% (${riskLevel})` : 'Sin predicción IA', variant: riskVariant }),
+            !hasRisk && canEditCurrentTab
+              ? h('button', {
+                  type: 'button',
+                  className: 'btn btn-outline btn-xs',
+                  onClick: () => erpStore.generateNoShowPrediction(r.id),
+                }, 'Calcular riesgo')
+              : null,
+            canEditCurrentTab
+              ? h('button', {
+                  type: 'button',
+                  className: 'btn btn-outline btn-xs',
+                  onClick: () => requestReservationRateSuggestion(r),
+                }, 'Sugerir tarifa IA')
+              : null,
             risk >= 25
               ? h('button', {
                   type: 'button',

@@ -52,6 +52,31 @@ export const createReservationBodySchema = z
     path: ['fecha_salida'],
   });
 
+export const updateReservationBodySchema = z
+  .object({
+    id_huesped: bigintIdSchema,
+    id_tarifa: bigintIdSchema,
+    id_canal_reserva: bigintIdSchema,
+    fecha_ingreso: dateOnlySchema,
+    fecha_salida: dateOnlySchema,
+    cantidad_huespedes: z.number().int().min(1).max(20),
+    habitaciones: z
+      .array(
+        z.object({
+          id_habitacion: bigintIdSchema,
+          cantidad_huespedes: z.number().int().min(1).max(10),
+        })
+      )
+      .min(1, 'Debe asignar al menos una habitación a la reserva.')
+      .max(15),
+    observaciones: z.string().trim().max(1000).optional().nullable(),
+    motivo: motivoSchema,
+  })
+  .refine((data) => data.fecha_salida > data.fecha_ingreso, {
+    message: 'La fecha de salida debe ser posterior a la fecha de ingreso.',
+    path: ['fecha_salida'],
+  });
+
 export const cancelReservationBodySchema = z.object({
   motivo: motivoSchema,
 });

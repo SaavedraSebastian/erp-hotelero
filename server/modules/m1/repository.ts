@@ -344,6 +344,8 @@ export async function listReservas(client: PoolClient, params: PaginationParams)
   const dataRes = await client.query<{
     id_reserva: string;
     id_huesped: string;
+    id_tarifa: string;
+    id_canal_reserva: string;
     huesped_nombres: string;
     huesped_apellidos: string;
     canal: string;
@@ -355,10 +357,14 @@ export async function listReservas(client: PoolClient, params: PaginationParams)
     estado: string;
     observaciones: string | null;
     detalles: unknown;
+    historial: unknown;
+    prediccion_no_show: unknown;
   }>(
     `SELECT
        r.id_reserva::text AS id_reserva,
        r.id_huesped::text AS id_huesped,
+       r.id_tarifa::text AS id_tarifa,
+       r.id_canal_reserva::text AS id_canal_reserva,
        h.nombres AS huesped_nombres,
        h.apellidos AS huesped_apellidos,
        c.nombre AS canal,
@@ -387,7 +393,33 @@ export async function listReservas(client: PoolClient, params: PaginationParams)
            WHERE dr.id_reserva = r.id_reserva
          ),
          '[]'::jsonb
-       ) AS detalles
+       ) AS detalles,
+       COALESCE(
+         (
+           SELECT jsonb_agg(jsonb_build_object(
+             'accion', hr.accion,
+             'valores_anteriores', hr.valores_anteriores,
+             'valores_nuevos', hr.valores_nuevos,
+             'usuario', hr.usuario,
+             'fecha_hora', hr.fecha_hora::text
+           ) ORDER BY hr.fecha_hora DESC, hr.id_historial_reserva DESC)
+           FROM g1_reservas.historial_reserva hr
+           WHERE hr.id_reserva = r.id_reserva
+         ),
+         '[]'::jsonb
+       ) AS historial,
+       (
+         SELECT jsonb_build_object(
+           'probabilidad', p.probabilidad::text,
+           'nivel_riesgo', p.nivel_riesgo,
+           'version_modelo', p.version_modelo,
+           'fecha_prediccion', p.fecha_prediccion::text
+         )
+         FROM g1_reservas.prediccion_no_show p
+         WHERE p.id_reserva = r.id_reserva
+         ORDER BY p.fecha_prediccion DESC, p.id_prediccion DESC
+         LIMIT 1
+       ) AS prediccion_no_show
      FROM g1_reservas.reserva r
      JOIN g1_reservas.huesped h ON h.id_huesped = r.id_huesped
      JOIN g1_reservas.canal_reserva c ON c.id_canal_reserva = r.id_canal_reserva

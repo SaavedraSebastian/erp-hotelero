@@ -13,6 +13,7 @@ import {
   createReservationBodySchema,
   createWaitlistBodySchema,
   m1IdParamSchema,
+  updateReservationBodySchema,
   upsertGuestBodySchema,
 } from './schemas.ts';
 
@@ -60,6 +61,13 @@ export function createM1Router(): Router {
     requirePermission(PERMISSIONS.M1_RESERVA_CREAR),
     validateBody(createReservationBodySchema),
     ctrl.createReserva
+  );
+  router.put(
+    '/reservas/:id',
+    requirePermission(PERMISSIONS.M1_RESERVA_ACTUALIZAR),
+    validateParams(m1IdParamSchema),
+    validateBody(updateReservationBodySchema),
+    ctrl.updateReserva
   );
   router.post(
     '/reservas/:id/cancelar',

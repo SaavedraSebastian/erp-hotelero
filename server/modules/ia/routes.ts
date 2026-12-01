@@ -5,6 +5,7 @@ import { aiRateLimiter } from '../../middleware/rate-limit.ts';
 import { validateBody } from '../../middleware/validate.ts';
 import { validateParams, validateQuery } from '../../middleware/validate.ts';
 import { paginationQuerySchema } from '../../shared/pagination/index.ts';
+import { bigintIdSchema } from '../../shared/validation/common.ts';
 import { z } from 'zod';
 import { PERMISSIONS } from '../seguridad/permissions.ts';
 import * as ctrl from './controller.ts';
@@ -17,6 +18,7 @@ import {
   mantenimientoEvaluarBodySchema,
   noShowGenerarBodySchema,
   tarifaSugerirBodySchema,
+  tarifaDecisionBodySchema,
 } from './schemas.ts';
 
 export function createIaRouter(): Router {
@@ -27,6 +29,13 @@ export function createIaRouter(): Router {
 
   router.post('/no-show/generar', validateBody(noShowGenerarBodySchema), ctrl.generarNoShow);
   router.post('/tarifas/sugerir', validateBody(tarifaSugerirBodySchema), ctrl.sugerirTarifa);
+  router.post(
+    '/tarifas/sugerencias/:id/decision',
+    requirePermission(PERMISSIONS.M1_TARIFA_ADMINISTRAR),
+    validateParams(z.object({ id: bigintIdSchema })),
+    validateBody(tarifaDecisionBodySchema),
+    ctrl.decidirSugerenciaTarifa
+  );
   router.post('/housekeeping/proponer', validateBody(housekeepingProponerBodySchema), ctrl.proponerHousekeeping);
   router.post('/mantenimiento/evaluar', validateBody(mantenimientoEvaluarBodySchema), ctrl.evaluarMantenimiento);
   router.post('/demanda/pronosticar', validateBody(demandaPronosticarBodySchema), ctrl.pronosticarDemanda);

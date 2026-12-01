@@ -90,14 +90,17 @@ async function registrarEnvioPendiente(
  * Service y Minibar sin depender de filas puente sembradas manualmente.
  */
 async function ensureExternalStay(client: import('pg').PoolClient, idEstadia: string): Promise<string> {
-  const existing = await client.query(
-    `SELECT 1 FROM g3_servicios.estadia_externa WHERE id_estadia_externa = $1`,
-    [idEstadia]
-  );
-  if (existing.rows[0]) return idEstadia;
-
   if (!/^\d+$/.test(idEstadia)) {
-    throw new DomainRuleError('La estadía indicada no existe en Reservas ni en el registro externo de Servicios.');
+    const external = await client.query<{ estado_estadia: string }>(
+      `SELECT estado_estadia
+       FROM g3_servicios.estadia_externa
+       WHERE id_estadia_externa = $1`,
+      [idEstadia]
+    );
+    if (!external.rows[0] || !['EN_CURSO', 'ACTIVA'].includes(String(external.rows[0].estado_estadia).toUpperCase())) {
+      throw new DomainRuleError('La estadía indicada no existe o ya no se encuentra activa en la sede actual.');
+    }
+    return idEstadia;
   }
 
   const source = await client.query<{
@@ -135,6 +138,48 @@ async function ensureExternalStay(client: import('pg').PoolClient, idEstadia: st
     [stay.id_estadia, stay.id_habitacion, stay.id_huesped, stay.estado_estadia]
   );
   return stay.id_estadia;
+}
+
+/**
+ * Comprueba en el servidor que el folio seleccionado sea el folio abierto de
+ * la misma reserva y habitación de la estadía. La validación se repite al
+ * confirmar el consumo para cubrir cierres de cuenta ocurridos mientras el
+ * ticket permanecía como borrador.
+ */
+async function ensureRoomChargeAccount(
+  client: import('pg').PoolClient,
+  idEstadia: string | null | undefined,
+  idCuenta: string | null | undefined
+): Promise<void> {
+  if (!idEstadia || !idCuenta) {
+    throw new DomainRuleError('El cargo a la habitación exige una estadía activa y su folio abierto.');
+  }
+  const stayId = await ensureExternalStay(client, idEstadia);
+  if (!/^\d+$/.test(stayId)) {
+    const account = await client.query<{ estado: string }>(
+      `SELECT estado FROM g4_finanzas.cuenta
+       WHERE id_cuenta = $1 AND estado IN ('ACTIVA', 'REABIERTA')`,
+      [idCuenta]
+    );
+    if (!account.rows[0]) throw new DomainRuleError('El folio indicado no existe o ya está cerrado.');
+    return;
+  }
+  const account = await client.query(
+    `SELECT 1
+     FROM g1_reservas.estadia e
+     JOIN g4_finanzas.cuenta c
+       ON c.id_reserva = e.id_reserva
+      AND c.id_habitacion = e.id_habitacion
+     WHERE e.id_estadia = $1::bigint
+       AND e.estado = 'EN_CURSO'
+       AND c.id_cuenta = $2
+       AND c.estado IN ('ACTIVA', 'REABIERTA')
+     FOR UPDATE OF c`,
+    [stayId, idCuenta]
+  );
+  if (!account.rows[0]) {
+    throw new DomainRuleError('El folio no corresponde a la estadía activa o ya se encuentra cerrado.');
+  }
 }
 
 export async function getCatalogoService(ctx: AuthContext) {
@@ -462,6 +507,9 @@ export async function entregarComandaYCrearConsumoService(
         `La comanda fue registrada como "${comanda.forma_cobro_programada}" y no puede entregarse como "${input.forma_cobro}".`
       );
     }
+    if (input.forma_cobro === 'cargo a la habitación') {
+      await ensureRoomChargeAccount(client, comanda.id_estadia_externa, input.id_cuenta_cobro_externa);
+    }
 
     const detRes = await client.query<{
       id_item_catalogo: string;
@@ -682,6 +730,9 @@ export async function completarSolicitudServicioService(
     if (input.forma_cobro === 'cargo a la habitación' && !input.id_cuenta_cobro_externa) {
       throw new DomainRuleError('El cargo a la habitación exige una cuenta de cobro.');
     }
+    if (input.forma_cobro === 'cargo a la habitación') {
+      await ensureRoomChargeAccount(client, request.id_estadia_externa, input.id_cuenta_cobro_externa);
+    }
     if (input.forma_cobro === 'incluido en paquete' && !input.id_paquete_externo) {
       throw new DomainRuleError('El servicio incluido exige un paquete vigente.');
     }
@@ -759,6 +810,9 @@ export async function createConsumoService(
     const externalStayId = input.id_estadia_externa
       ? await ensureExternalStay(client, input.id_estadia_externa)
       : null;
+    if (input.forma_cobro === 'cargo a la habitación') {
+      await ensureRoomChargeAccount(client, externalStayId, input.id_cuenta_cobro_externa);
+    }
     const resolvedLines: Array<{
       id_item_catalogo: string;
       cantidad: number;
@@ -871,6 +925,9 @@ export async function actualizarConsumoService(
     if (input.forma_cobro === 'cargo a la habitación' && (!consumo.id_estadia_externa || !input.id_cuenta_cobro_externa)) {
       throw new DomainRuleError('El cargo a la habitación exige estadía y cuenta de cobro.');
     }
+    if (input.forma_cobro === 'cargo a la habitación') {
+      await ensureRoomChargeAccount(client, consumo.id_estadia_externa, input.id_cuenta_cobro_externa);
+    }
     if (input.forma_cobro === 'incluido en paquete' && (!consumo.id_estadia_externa || !input.id_paquete_externo)) {
       throw new DomainRuleError('El consumo incluido exige estadía y paquete.');
     }
@@ -935,8 +992,15 @@ export async function actualizarConsumoService(
 
 export async function confirmarConsumoService(ctx: AuthContext, numeroConsumo: string) {
   const confirmed = await withTransaction(ctx, async (client) => {
-    const conRes = await client.query<{ numero_consumo: string; estado: string }>(
-      `SELECT numero_consumo, estado FROM g3_servicios.consumo WHERE numero_consumo = $1 FOR UPDATE`,
+    const conRes = await client.query<{
+      numero_consumo: string;
+      estado: string;
+      forma_cobro: string;
+      id_estadia_externa: string | null;
+      id_cuenta_cobro_externa: string | null;
+    }>(
+      `SELECT numero_consumo, estado, forma_cobro, id_estadia_externa, id_cuenta_cobro_externa
+       FROM g3_servicios.consumo WHERE numero_consumo = $1 FOR UPDATE`,
       [numeroConsumo]
     );
     const consumo = conRes.rows[0];
@@ -947,6 +1011,9 @@ export async function confirmarConsumoService(ctx: AuthContext, numeroConsumo: s
         `El consumo está "${consumo.estado}" y no puede confirmarse.`,
         'M3_INVALID_CONSUMO_STATE'
       );
+    }
+    if (consumo.forma_cobro === 'cargo a la habitación') {
+      await ensureRoomChargeAccount(client, consumo.id_estadia_externa, consumo.id_cuenta_cobro_externa);
     }
 
     const detRes = await client.query<{
@@ -1204,7 +1271,9 @@ export async function procesarEnviosExternosService(ctx: AuthContext, idReferenc
               `SELECT estado FROM g4_finanzas.cuenta WHERE id_cuenta = $1 FOR UPDATE`,
               [consumption.id_cuenta_cobro_externa]
             );
-            if (!account.rows[0] || account.rows[0].estado !== 'ACTIVA') throw new DomainRuleError('La cuenta financiera no existe o está cerrada.');
+            if (!account.rows[0] || !['ACTIVA', 'REABIERTA'].includes(account.rows[0].estado)) {
+              throw new DomainRuleError('La cuenta financiera no existe o está cerrada.');
+            }
             const inserted = await client.query<{ id_consumo: string }>(
               `INSERT INTO g4_finanzas.consumo
                  (id_cuenta, id_usuario, numero_consumo_origen, concepto, importe, area)
@@ -1878,15 +1947,82 @@ export async function getOrdenesCompraService(ctx: AuthContext, params: Paginati
   return buildPaginatedResponse(rows, total, params.page, params.pageSize);
 }
 
+async function validatePurchaseOrderLines(
+  client: import('pg').PoolClient,
+  providerId: string,
+  items: Array<{ id_articulo: string; cantidad_solicitada: number; precio_referencia_capturado: string }>
+): Promise<void> {
+  const provider = await client.query<{ estado: string }>(
+    `SELECT estado FROM g3_servicios.proveedor
+     WHERE id_proveedor = $1 FOR UPDATE`,
+    [providerId]
+  );
+  if (!provider.rows[0] || provider.rows[0].estado !== 'activo') {
+    throw new DomainRuleError('El proveedor seleccionado no existe o está inactivo.');
+  }
+  for (const item of items) {
+    const association = await client.query<{ articulo_estado: string; precio_referencia: string }>(
+      `SELECT aa.estado AS articulo_estado, pa.precio_referencia::text AS precio_referencia
+       FROM g3_servicios.proveedor_articulo pa
+       JOIN g3_servicios.articulo_almacen aa ON aa.id_articulo = pa.id_articulo
+       WHERE pa.id_proveedor = $1 AND pa.id_articulo = $2`,
+      [providerId, item.id_articulo]
+    );
+    if (!association.rows[0]) {
+      throw new DomainRuleError('La orden contiene un artículo que no está asociado al proveedor seleccionado.');
+    }
+    if (association.rows[0].articulo_estado !== 'activo') {
+      throw new DomainRuleError('La orden contiene un artículo de almacén inactivo.');
+    }
+  }
+}
+
+async function resolvePurchaseUnit(
+  client: import('pg').PoolClient,
+  articleId: string,
+  purchaseUnitId?: string | null
+): Promise<{ unitId: string; factor: number }> {
+  const result = await client.query<{
+    stock_unit_id: string;
+    stock_magnitude: string;
+    stock_factor: string;
+    purchase_unit_id: string;
+    purchase_magnitude: string;
+    purchase_factor: string;
+  }>(
+    `SELECT aa.id_unidad_medida AS stock_unit_id,
+            stock.magnitud AS stock_magnitude, stock.factor_base::text AS stock_factor,
+            purchase.id_unidad_medida AS purchase_unit_id,
+            purchase.magnitud AS purchase_magnitude, purchase.factor_base::text AS purchase_factor
+     FROM g3_servicios.articulo_almacen aa
+     JOIN g3_servicios.unidad_medida stock ON stock.id_unidad_medida = aa.id_unidad_medida
+     JOIN g3_servicios.unidad_medida purchase
+       ON purchase.id_unidad_medida = COALESCE($2, aa.id_unidad_medida)
+      AND purchase.estado = 'activo'
+     WHERE aa.id_articulo = $1 AND aa.estado = 'activo'`,
+    [articleId, purchaseUnitId ?? null]
+  );
+  const row = result.rows[0];
+  if (!row) throw new DomainRuleError('El artículo o la unidad de compra no existen o están inactivos.');
+  if (row.stock_magnitude !== row.purchase_magnitude) {
+    throw new DomainRuleError('La unidad de compra no es compatible con la unidad de inventario del artículo.');
+  }
+  return {
+    unitId: row.purchase_unit_id,
+    factor: Number(row.purchase_factor) / Number(row.stock_factor),
+  };
+}
+
 export async function createOrdenCompraService(
   ctx: AuthContext,
   input: {
     id_proveedor: string;
     fecha_entrega_esperada: string;
-    items: Array<{ id_articulo: string; cantidad_solicitada: number; precio_referencia_capturado: string }>;
+    items: Array<{ id_articulo: string; id_unidad_medida_compra?: string | null; cantidad_solicitada: number; precio_referencia_capturado: string }>;
   }
 ) {
   return withTransaction(ctx, async (client) => {
+    await validatePurchaseOrderLines(client, input.id_proveedor, input.items);
     const numeroOrden = genCode('OC');
     const totalEstimado = input.items
       .reduce((acc, i) => acc + i.cantidad_solicitada * Number(i.precio_referencia_capturado), 0)
@@ -1901,14 +2037,18 @@ export async function createOrdenCompraService(
     );
 
     for (const item of input.items) {
+      const purchaseUnit = await resolvePurchaseUnit(client, item.id_articulo, item.id_unidad_medida_compra);
       await client.query(
         `INSERT INTO g3_servicios.detalle_orden_compra (
-           id_detalle_orden, numero_orden, id_articulo, cantidad_solicitada, precio_referencia_capturado
-         ) VALUES ($1, $2, $3, $4, $5::numeric(12,2))`,
+           id_detalle_orden, numero_orden, id_articulo, id_unidad_medida_compra,
+           factor_conversion_stock, cantidad_solicitada, precio_referencia_capturado
+         ) VALUES ($1, $2, $3, $4, $5::numeric, $6, $7::numeric(12,2))`,
         [
           crypto.randomUUID(),
           numeroOrden,
           item.id_articulo,
+          purchaseUnit.unitId,
+          purchaseUnit.factor,
           item.cantidad_solicitada,
           item.precio_referencia_capturado,
         ]
@@ -1925,7 +2065,7 @@ export async function actualizarOrdenCompraService(
   input: {
     id_proveedor: string;
     fecha_entrega_esperada: string;
-    items: Array<{ id_articulo: string; cantidad_solicitada: number; precio_referencia_capturado: string }>;
+    items: Array<{ id_articulo: string; id_unidad_medida_compra?: string | null; cantidad_solicitada: number; precio_referencia_capturado: string }>;
   }
 ) {
   return withTransaction(ctx, async (client) => {
@@ -1937,6 +2077,7 @@ export async function actualizarOrdenCompraService(
     if (actual.rows[0].estado !== 'pendiente de aprobación') {
       throw new ConflictError('Solo puede editarse una orden pendiente de aprobación.', 'M3_PURCHASE_ORDER_NOT_EDITABLE');
     }
+    await validatePurchaseOrderLines(client, input.id_proveedor, input.items);
     const total = input.items.reduce(
       (sum, item) => sum + item.cantidad_solicitada * Number(item.precio_referencia_capturado),
       0
@@ -1949,11 +2090,14 @@ export async function actualizarOrdenCompraService(
     );
     await client.query(`DELETE FROM g3_servicios.detalle_orden_compra WHERE numero_orden = $1`, [numeroOrden]);
     for (const item of input.items) {
+      const purchaseUnit = await resolvePurchaseUnit(client, item.id_articulo, item.id_unidad_medida_compra);
       await client.query(
         `INSERT INTO g3_servicios.detalle_orden_compra (
-           id_detalle_orden, numero_orden, id_articulo, cantidad_solicitada, precio_referencia_capturado
-         ) VALUES ($1, $2, $3, $4::numeric(14,3), $5::numeric(12,4))`,
-        [crypto.randomUUID(), numeroOrden, item.id_articulo, item.cantidad_solicitada, item.precio_referencia_capturado]
+           id_detalle_orden, numero_orden, id_articulo, id_unidad_medida_compra,
+           factor_conversion_stock, cantidad_solicitada, precio_referencia_capturado
+         ) VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric(14,3), $7::numeric(12,4))`,
+        [crypto.randomUUID(), numeroOrden, item.id_articulo, purchaseUnit.unitId,
+         purchaseUnit.factor, item.cantidad_solicitada, item.precio_referencia_capturado]
       );
     }
     return { numero_orden: numeroOrden, estado: 'pendiente de aprobación', total_estimado: total };
@@ -2003,7 +2147,7 @@ export async function decidirOrdenCompraService(
       );
     }
 
-    if (decision === 'aprobada' && oc.usuario_creacion === ctx.authUserId) {
+    if (decision === 'aprobada' && [ctx.authUserId, ctx.codigoUsuario].includes(oc.usuario_creacion)) {
       throw new ForbiddenError(
         'Segregación de funciones: quien preparó la orden de compra no puede aprobarla.'
       );
@@ -2036,6 +2180,7 @@ export async function recibirOrdenCompraService(
   ctx: AuthContext,
   numeroOrden: string,
   input: {
+    id_almacen: string;
     numero_guia_factura?: string | null;
     items: Array<{
       id_detalle_orden: string;
@@ -2060,24 +2205,41 @@ export async function recibirOrdenCompraService(
       );
     }
 
+    const warehouse = await client.query(
+      `SELECT 1 FROM g3_servicios.almacen
+       WHERE id_almacen = $1 AND estado = 'activo'
+       FOR UPDATE`,
+      [input.id_almacen]
+    );
+    if (!warehouse.rows[0]) {
+      throw new DomainRuleError('El almacén de recepción no existe, está inactivo o pertenece a otra sede.');
+    }
+
     const idRecepcion = crypto.randomUUID();
     await client.query(
       `INSERT INTO g3_servicios.recepcion_compra (
-         id_recepcion, numero_orden, fecha_hora, numero_guia_factura, estado
-       ) VALUES ($1, $2, CURRENT_TIMESTAMP, $3, 'registrada')`,
-      [idRecepcion, numeroOrden, input.numero_guia_factura ?? null]
+         id_recepcion, numero_orden, id_almacen, fecha_hora, numero_guia_factura, estado
+       ) VALUES ($1, $2, $3, CURRENT_TIMESTAMP, $4, 'registrada')`,
+      [idRecepcion, numeroOrden, input.id_almacen, input.numero_guia_factura ?? null]
     );
 
     for (const item of input.items) {
-      const detRes = await client.query<{ id_articulo: string; cantidad_solicitada: string; cantidad_aceptada: string }>(
-        `SELECT d.id_articulo,
+      const detRes = await client.query<{
+        id_articulo: string;
+        cantidad_solicitada: string;
+        cantidad_aceptada: string;
+        vence: boolean;
+        factor_conversion_stock: string;
+      }>(
+        `SELECT d.id_articulo, aa.vence, d.factor_conversion_stock::text AS factor_conversion_stock,
                 d.cantidad_solicitada::text AS cantidad_solicitada,
                 COALESCE(SUM(dr.cantidad_aceptada) FILTER (WHERE rc.id_recepcion IS NOT NULL), 0)::text AS cantidad_aceptada
          FROM g3_servicios.detalle_orden_compra d
+         JOIN g3_servicios.articulo_almacen aa ON aa.id_articulo = d.id_articulo
          LEFT JOIN g3_servicios.detalle_recepcion dr ON dr.id_detalle_orden = d.id_detalle_orden
          LEFT JOIN g3_servicios.recepcion_compra rc ON rc.id_recepcion = dr.id_recepcion AND rc.estado <> 'anulada'
          WHERE d.id_detalle_orden = $1 AND d.numero_orden = $2
-         GROUP BY d.id_articulo, d.cantidad_solicitada`,
+         GROUP BY d.id_articulo, d.cantidad_solicitada, aa.vence, d.factor_conversion_stock`,
         [item.id_detalle_orden, numeroOrden]
       );
       const det = detRes.rows[0];
@@ -2089,15 +2251,26 @@ export async function recibirOrdenCompraService(
           'M3_PURCHASE_RECEIPT_EXCEEDS_PENDING'
         );
       }
+      if (item.cantidad_aceptada + item.cantidad_rechazada > pendiente + 1e-9) {
+        throw new DomainRuleError(
+          `La cantidad recibida supera el saldo pendiente (${pendiente}) de la línea.`,
+          'M3_PURCHASE_RECEIPT_EXCEEDS_PENDING'
+        );
+      }
+      if (det.vence && item.cantidad_aceptada > 0 && !item.fecha_vencimiento) {
+        throw new DomainRuleError('Los artículos perecibles requieren fecha de vencimiento en la recepción.');
+      }
 
       let idLote: string | null = null;
+      const acceptedStock = Number((item.cantidad_aceptada * Number(det.factor_conversion_stock)).toFixed(3));
       if (item.cantidad_aceptada > 0) {
         idLote = crypto.randomUUID();
         await client.query(
           `INSERT INTO g3_servicios.lote_articulo (
-             id_lote, id_articulo, fecha_vencimiento, cantidad_disponible, costo_unitario
-           ) VALUES ($1, $2, $3::date, $4, $5::numeric(12,4))`,
-          [idLote, det.id_articulo, item.fecha_vencimiento ?? null, item.cantidad_aceptada, item.costo_unitario]
+             id_lote, id_articulo, id_almacen, fecha_vencimiento, cantidad_disponible, costo_unitario
+           ) VALUES ($1, $2, $3, $4::date, $5, $6::numeric(12,4))`,
+          [idLote, det.id_articulo, input.id_almacen, item.fecha_vencimiento ?? null, acceptedStock,
+           (Number(item.costo_unitario) / Number(det.factor_conversion_stock)).toFixed(4)]
         );
 
         const stockRes = await client.query<{ total: string }>(
@@ -2114,11 +2287,11 @@ export async function recibirOrdenCompraService(
             crypto.randomUUID(),
             det.id_articulo,
             idLote,
-            item.cantidad_aceptada,
+            acceptedStock,
             stockRes.rows[0]?.total ?? item.cantidad_aceptada,
             `Recepción OC ${numeroOrden}`,
             idRecepcion,
-            item.costo_unitario,
+            (Number(item.costo_unitario) / Number(det.factor_conversion_stock)).toFixed(4),
           ]
         );
       }
@@ -2127,8 +2300,9 @@ export async function recibirOrdenCompraService(
       await client.query(
         `INSERT INTO g3_servicios.detalle_recepcion (
            id_detalle_recepcion, id_recepcion, id_detalle_orden, id_lote,
-           cantidad_recibida, cantidad_aceptada, cantidad_rechazada, motivo_rechazo, costo_unitario
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric(12,4))`,
+           cantidad_recibida, cantidad_aceptada, cantidad_aceptada_stock,
+           cantidad_rechazada, motivo_rechazo, costo_unitario
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric(12,4))`,
         [
           crypto.randomUUID(),
           idRecepcion,
@@ -2136,6 +2310,7 @@ export async function recibirOrdenCompraService(
           idLote,
           recibida,
           item.cantidad_aceptada,
+          acceptedStock,
           item.cantidad_rechazada,
           item.motivo_rechazo ?? null,
           item.costo_unitario,
@@ -2206,7 +2381,8 @@ export async function anularRecepcionCompraService(
       id_lote: string | null;
       cantidad_aceptada: string;
     }>(
-      `SELECT d.id_articulo, dr.id_lote, dr.cantidad_aceptada::text AS cantidad_aceptada
+      `SELECT d.id_articulo, dr.id_lote,
+              COALESCE(dr.cantidad_aceptada_stock, dr.cantidad_aceptada)::text AS cantidad_aceptada
        FROM g3_servicios.detalle_recepcion dr
        JOIN g3_servicios.detalle_orden_compra d ON d.id_detalle_orden = dr.id_detalle_orden
        WHERE dr.id_recepcion = $1 AND dr.cantidad_aceptada > 0`,
